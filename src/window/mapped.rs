@@ -4,7 +4,6 @@ use std::time::Duration;
 use niri_config::{
     Color, Config, CornerRadius, GradientInterpolation, WindowRule, DEFAULT_CORNER_RADIUS_EXPONENT,
 };
-use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::SpaceElement as _;
@@ -31,6 +30,7 @@ use crate::layout::{
 };
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
+use crate::render_helpers::blend::BlendSurfaceRenderElement;
 use crate::render_helpers::border::BorderRenderElement;
 use crate::render_helpers::offscreen::OffscreenData;
 use crate::render_helpers::renderer::NiriRenderer;
@@ -864,7 +864,7 @@ impl LayoutElement for Mapped {
             let buf_pos = location - self.window.geometry().loc.to_f64().upscale(f);
             let surface = self.toplevel().wl_surface();
             let origin = buf_pos.to_physical_precise_round(scale);
-            let mut push = |elem: WaylandSurfaceRenderElement<R>| {
+            let mut push = |elem: BlendSurfaceRenderElement<R>| {
                 if f == 1. {
                     push(elem.into())
                 } else {

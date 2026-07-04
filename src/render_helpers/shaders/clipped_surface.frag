@@ -30,6 +30,8 @@ uniform mat3 input_to_geo;
 float niri_rounding_alpha(vec2 coords, vec2 size, vec4 corner_radius, float corner_exponent);
 vec4 postprocess(vec4 color);
 
+vec4 niri_blend(vec4 color);
+
 void main() {
     vec3 coords_geo = input_to_geo * vec3(v_coords, 1.0);
 
@@ -57,5 +59,5 @@ void main() {
         color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
 #endif
 
-    gl_FragColor = color;
+    gl_FragColor = niri_blend(color);
 }

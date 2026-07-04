@@ -1,10 +1,12 @@
-use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
+use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Transform};
 
+use super::blend::BlendSurfaceRenderElement;
 use super::renderer::NiriRenderer;
+use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 
 /// A client surface drawn at its window's `scale-factor`.
 ///
@@ -12,7 +14,7 @@ use super::renderer::NiriRenderer;
 /// `ClippedSurfaceRenderElement` can clip it to the window geometry.
 #[derive(Debug)]
 pub struct UiScaledSurfaceRenderElement<R: NiriRenderer> {
-    inner: WaylandSurfaceRenderElement<R>,
+    inner: BlendSurfaceRenderElement<R>,
     origin: Point<i32, Physical>,
     rescale: Scale<f64>,
 }
@@ -20,7 +22,7 @@ pub struct UiScaledSurfaceRenderElement<R: NiriRenderer> {
 impl<R: NiriRenderer> UiScaledSurfaceRenderElement<R> {
     /// Scales `inner` by `rescale` around `origin`.
     pub fn new(
-        inner: WaylandSurfaceRenderElement<R>,
+        inner: BlendSurfaceRenderElement<R>,
         origin: Point<i32, Physical>,
         rescale: Scale<f64>,
     ) -> Self {
@@ -37,7 +39,7 @@ impl<R: NiriRenderer> UiScaledSurfaceRenderElement<R> {
     /// two of the scaled size; in that case the scale is nudged per axis so that buffer pixels
     /// map 1:1 to output pixels instead of being resampled by a rounding error.
     pub fn from_surface(
-        inner: WaylandSurfaceRenderElement<R>,
+        inner: BlendSurfaceRenderElement<R>,
         origin: Point<i32, Physical>,
         scale: Scale<f64>,
         ui_scale: f64,
@@ -64,7 +66,7 @@ impl<R: NiriRenderer> UiScaledSurfaceRenderElement<R> {
     pub fn into_parts(
         self,
     ) -> (
-        WaylandSurfaceRenderElement<R>,
+        BlendSurfaceRenderElement<R>,
         Point<i32, Physical>,
         Scale<f64>,
     ) {
@@ -135,21 +137,43 @@ impl<R: NiriRenderer> Element for UiScaledSurfaceRenderElement<R> {
     }
 }
 
-impl<R: NiriRenderer> RenderElement<R> for UiScaledSurfaceRenderElement<R> {
+impl RenderElement<GlesRenderer> for UiScaledSurfaceRenderElement<GlesRenderer> {
     fn draw(
         &self,
-        frame: &mut R::Frame<'_, '_>,
+        frame: &mut GlesFrame<'_, '_>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
-    ) -> Result<(), R::Error> {
-        self.inner
-            .draw(frame, src, dst, damage, opaque_regions, cache)
+    ) -> Result<(), GlesError> {
+        RenderElement::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache)
     }
 
-    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        self.inner.underlying_storage(renderer)
+    }
+}
+
+impl<'render> RenderElement<TtyRenderer<'render>>
+    for UiScaledSurfaceRenderElement<TtyRenderer<'render>>
+{
+    fn draw(
+        &self,
+        frame: &mut TtyFrame<'render, '_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), TtyRendererError<'render>> {
+        RenderElement::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache)
+    }
+
+    fn underlying_storage(
+        &self,
+        renderer: &mut TtyRenderer<'render>,
+    ) -> Option<UnderlyingStorage<'_>> {
         self.inner.underlying_storage(renderer)
     }
 }
