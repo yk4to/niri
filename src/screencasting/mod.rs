@@ -230,12 +230,14 @@ impl State {
                 let cursor_data =
                     CursorData::compute(&elements, main_start, pointer_location, scale);
 
+                let reference_luminance = self.niri.output_capture_reference_luminance(output);
                 if cast.dequeue_buffer_and_render(
                     renderer,
                     &elements,
                     &cursor_data,
                     bbox.size,
                     scale,
+                    reference_luminance,
                 ) {
                     cast.last_frame_time = get_monotonic_time();
                 }
@@ -606,7 +608,15 @@ impl Niri {
             }
             let cursor_data = cursor_data.as_ref().unwrap();
 
-            if cast.dequeue_buffer_and_render(renderer, &elements, cursor_data, size, scale) {
+            let reference_luminance = self.output_capture_reference_luminance(output);
+            if cast.dequeue_buffer_and_render(
+                renderer,
+                &elements,
+                cursor_data,
+                size,
+                scale,
+                reference_luminance,
+            ) {
                 cast.last_frame_time = target_presentation_time;
             }
         }
@@ -688,7 +698,15 @@ impl Niri {
 
             let cursor_data = CursorData::compute(&elements, main_start, pointer_location, scale);
 
-            if cast.dequeue_buffer_and_render(renderer, &elements, &cursor_data, bbox.size, scale) {
+            let reference_luminance = self.output_capture_reference_luminance(output);
+            if cast.dequeue_buffer_and_render(
+                renderer,
+                &elements,
+                &cursor_data,
+                bbox.size,
+                scale,
+                reference_luminance,
+            ) {
                 cast.last_frame_time = target_presentation_time;
             }
         }
