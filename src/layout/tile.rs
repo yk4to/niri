@@ -1196,7 +1196,7 @@ impl<W: LayoutElement> Tile<W> {
                                 geo,
                                 radius,
                             ) {
-                                let content_hdr = elem.content_hdr();
+                                let content = elem.content();
                                 return ClippedSurfaceRenderElement::new(
                                     elem.into_inner(),
                                     scale,
@@ -1206,7 +1206,7 @@ impl<W: LayoutElement> Tile<W> {
                                     rules
                                         .geometry_corner_radius_exponent
                                         .unwrap_or(DEFAULT_CORNER_RADIUS_EXPONENT),
-                                    content_hdr,
+                                    content,
                                 )
                                 .into();
                             }
