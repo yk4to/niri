@@ -1124,6 +1124,49 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let original_window_size = resize.original_window_size;
         let edges = resize.data.edges;
 
+        let idx = self.idx_of(window).unwrap();
+        let keep_aspect_ratio = self.tiles[idx].window().rules().keep_aspect_ratio == Some(true);
+        if keep_aspect_ratio && original_window_size.w > 0. && original_window_size.h > 0. {
+            let mut scale_x = None;
+            if edges.intersects(ResizeEdge::LEFT_RIGHT) {
+                let dx = if edges.contains(ResizeEdge::LEFT) {
+                    -delta.x
+                } else {
+                    delta.x
+                };
+                scale_x = Some((original_window_size.w + dx) / original_window_size.w);
+            }
+
+            let mut scale_y = None;
+            if edges.intersects(ResizeEdge::TOP_BOTTOM) {
+                let dy = if edges.contains(ResizeEdge::TOP) {
+                    -delta.y
+                } else {
+                    delta.y
+                };
+                scale_y = Some((original_window_size.h + dy) / original_window_size.h);
+            }
+
+            // On a corner, follow whichever axis the pointer moved further along.
+            let scale = match (scale_x, scale_y) {
+                (Some(x), Some(y)) => {
+                    if (x - 1.).abs() >= (y - 1.).abs() {
+                        x
+                    } else {
+                        y
+                    }
+                }
+                (Some(s), None) | (None, Some(s)) => s,
+                (None, None) => return true,
+            };
+
+            let window_width = (original_window_size.w * scale).round() as i32;
+            let window_height = (original_window_size.h * scale).round() as i32;
+            self.set_window_width(Some(window), SizeChange::SetFixed(window_width), false);
+            self.set_window_height(Some(window), SizeChange::SetFixed(window_height), false);
+            return true;
+        }
+
         if edges.intersects(ResizeEdge::LEFT_RIGHT) {
             let mut dx = delta.x;
             if edges.contains(ResizeEdge::LEFT) {
