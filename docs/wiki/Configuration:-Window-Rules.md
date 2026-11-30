@@ -58,6 +58,7 @@ window-rule {
     default-column-display "tabbed"
     default-floating-position x=100 y=200 relative-to="bottom-left"
     scroll-factor 0.75
+    scale-factor 0.9
 
     focus-ring {
         // off
@@ -614,6 +615,27 @@ window-rule {
     match is-active=false
 
     opacity 0.95
+}
+```
+
+#### `scale-factor`
+
+Draw the window's contents larger or smaller than the output scale, while it keeps the same size in the layout.
+`0.9` makes the window's UI 10% smaller, `1.1` makes it 10% larger.
+
+The window is told a size divided by this factor and a fractional scale multiplied by it, so it renders straight at the final size instead of being resampled.
+The factor is rounded so that the resulting fractional scale is a multiple of 1/120, the precision of the fractional-scale protocol.
+
+Borders, focus rings and shadows drawn by niri, and the cursor, are not affected.
+
+Known limitations: `clip-to-geometry` is not applied to scaled windows, and touch drags inside a scaled window use the coordinates from the touch-down point.
+
+```kdl
+// Make GTK apps closer in size to macOS apps.
+window-rule {
+    match app-id=r#"^org\.gnome\."#
+
+    scale-factor 0.886
 }
 ```
 
