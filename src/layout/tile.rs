@@ -1191,8 +1191,25 @@ impl<W: LayoutElement> Tile<W> {
                     // Otherwise, render it normally.
                     LayoutElementRenderElement::Wayland(elem).into()
                 }
-                // FIXME: clip-to-geometry is not applied to rescaled windows.
                 LayoutElementRenderElement::WaylandRescaled(elem) => {
+                    // Same as above, for windows with a `scale-factor` rule.
+                    if clip_to_geometry {
+                        if let Some(shader) = clip_shader.clone() {
+                            if ClippedSurfaceRenderElement::will_clip_ui_scaled(
+                                &elem, scale, geo, radius,
+                            ) {
+                                return ClippedSurfaceRenderElement::new_ui_scaled(
+                                    elem,
+                                    scale,
+                                    geo,
+                                    shader.clone(),
+                                    radius,
+                                )
+                                .into();
+                            }
+                        }
+                    }
+
                     LayoutElementRenderElement::WaylandRescaled(elem).into()
                 }
                 LayoutElementRenderElement::SolidColor(elem) => {

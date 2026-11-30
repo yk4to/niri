@@ -49,6 +49,7 @@ pub mod snapshot;
 pub mod solid_color;
 pub mod surface;
 pub mod texture;
+pub mod ui_scaled_surface;
 pub mod xray;
 
 /// A rendering context.
