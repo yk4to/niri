@@ -45,6 +45,7 @@ use self::pick_color_grab::PickColorGrab;
 use self::pick_window_grab::PickWindowGrab;
 use self::resize_grab::ResizeGrab;
 use self::spatial_movement_grab::SpatialMovementGrab;
+use self::ui_scale_click_grab::UiScaleClickGrab;
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_a11y::KbMonBlock;
 use crate::layout::scrolling::ScrollDirection;
@@ -66,6 +67,7 @@ pub mod spatial_movement_grab;
 pub mod swipe_tracker;
 pub mod touch_overview_grab;
 pub mod touch_resize_grab;
+pub mod ui_scale_click_grab;
 
 use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
 
@@ -2554,7 +2556,13 @@ impl State {
 
             // Prevent the pointer from leaving the confine region, if any.
             if let Some(region) = region {
-                let new_pos_within_surface = new_pos - focus_surface.1;
+                // Use the offset computed for new_pos: with a `scale-factor` window rule, the
+                // offset depends on the pointer position.
+                let surface_loc = under
+                    .surface
+                    .as_ref()
+                    .map_or(focus_surface.1, |(_, loc)| *loc);
+                let new_pos_within_surface = new_pos - surface_loc;
                 if !region.contains(new_pos_within_surface.to_i32_round()) {
                     prevent = true;
                 }
@@ -3040,6 +3048,32 @@ impl State {
                 } else {
                     self.niri.queue_redraw_all();
                 }
+            }
+        }
+
+        // Smithay would start its own click grab here; windows with a `scale-factor` rule need
+        // one that keeps converting coordinates while the button is held.
+        if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
+            let focus = self
+                .niri
+                .pointer_contents
+                .surface
+                .clone()
+                .filter(|(surface, _)| pointer.current_focus().as_ref() == Some(surface));
+            let ui_scale = focus
+                .as_ref()
+                .map(|(surface, _)| self.niri.find_root_shell_surface(surface))
+                .and_then(|root| self.niri.layout.find_window_and_output(&root).unzip().0)
+                .map_or(1., |mapped| mapped.ui_scale());
+
+            if ui_scale != 1. {
+                let start_data = PointerGrabStartData {
+                    focus,
+                    button: button_code,
+                    location: pointer.current_location(),
+                };
+                let grab = UiScaleClickGrab::new(start_data, ui_scale);
+                pointer.set_grab(self, grab, serial, Focus::Keep);
             }
         }
 
