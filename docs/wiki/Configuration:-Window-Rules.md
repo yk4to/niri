@@ -628,7 +628,7 @@ The factor is rounded so that the resulting fractional scale is a multiple of 1/
 
 Borders, focus rings and shadows drawn by niri, and the cursor, are not affected.
 
-Known limitations: `clip-to-geometry` is not applied to scaled windows, and touch drags inside a scaled window use the coordinates from the touch-down point.
+Drag-and-drop icons dragged out of a scaled window are drawn at the output scale.
 
 ```kdl
 // Make GTK apps closer in size to macOS apps.
