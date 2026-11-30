@@ -16,7 +16,7 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::input::{InputEvent, TabletToolDescriptor};
 use smithay::backend::renderer::utils::with_renderer_surface_state;
-use smithay::desktop::{PopupKind, PopupManager};
+use smithay::desktop::{find_popup_root_surface, PopupKind, PopupManager};
 use smithay::input::dnd::{self, DnDGrab, DndGrabHandler, DndTarget};
 use smithay::input::pointer::{
     self, CursorIcon, CursorImageStatus, Focus, PointerGrab, PointerHandle,
@@ -89,7 +89,7 @@ use crate::protocols::mutter_x11_interop::MutterX11InteropHandler;
 use crate::protocols::output_management::{OutputManagementHandler, OutputManagementManagerState};
 use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyManagerState};
 use crate::protocols::xx_hotkey::{XxHotkeyHandler, XxHotkeyManagerState};
-use crate::utils::{output_size, send_scale_transform};
+use crate::utils::{output_size, send_scale_transform, with_ui_scale};
 
 pub const XDG_ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -361,7 +361,10 @@ impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: PopupSurface) {
         let popup = PopupKind::InputMethod(surface);
         if let Some(output) = self.output_for_popup(&popup) {
-            let scale = output.current_scale();
+            // The popup is drawn with its window's `scale-factor`, so render it at that scale.
+            let ui_scale = find_popup_root_surface(&popup)
+                .map_or(1., |root| self.niri.ui_scale_for_root(&root));
+            let scale = with_ui_scale(output.current_scale(), ui_scale);
             let transform = output.current_transform();
             let wl_surface = popup.wl_surface();
             with_states(wl_surface, |data| {
