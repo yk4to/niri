@@ -46,6 +46,40 @@ impl UiScaleClickGrab {
     }
 }
 
+/// Touch counterpart of [`UiScaleClickGrab`].
+///
+/// Smithay's default touch grab keeps each touch point's surface offset from its down event and
+/// ignores the focus niri passes with later events, so a replacement grab cannot help. Instead,
+/// niri rewrites the location it hands to smithay while that grab is active on a window with a
+/// `scale-factor` rule, so that smithay's `location - offset` comes out in client units.
+#[derive(Debug)]
+pub struct TouchUiScale {
+    /// Origin of the touched surface in global compositor coordinates.
+    origin: Point<f64, Logical>,
+    /// Surface offset that smithay keeps for the touch points.
+    offset: Point<f64, Logical>,
+    ui_scale: f64,
+    /// Touch points currently down.
+    pub touch_points: usize,
+}
+
+impl TouchUiScale {
+    /// `offset` must be the one niri computed for `location`.
+    pub fn new(location: Point<f64, Logical>, offset: Point<f64, Logical>, ui_scale: f64) -> Self {
+        Self {
+            origin: location - (location - offset).upscale(ui_scale),
+            offset,
+            ui_scale,
+            touch_points: 0,
+        }
+    }
+
+    /// Location to give smithay for a touch point at `location`.
+    pub fn adjust(&self, location: Point<f64, Logical>) -> Point<f64, Logical> {
+        self.offset + (location - self.origin).downscale(self.ui_scale)
+    }
+}
+
 impl PointerGrab<State> for UiScaleClickGrab {
     fn motion(
         &mut self,
