@@ -1,0 +1,125 @@
+use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
+use smithay::utils::user_data::UserDataMap;
+use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Transform};
+
+use super::renderer::NiriRenderer;
+
+/// A client surface drawn at its window's `scale-factor`.
+///
+/// Works like smithay's `RescaleRenderElement`, but keeps its parts accessible so that
+/// `ClippedSurfaceRenderElement` can clip it to the window geometry.
+#[derive(Debug)]
+pub struct UiScaledSurfaceRenderElement<R: NiriRenderer> {
+    inner: WaylandSurfaceRenderElement<R>,
+    origin: Point<i32, Physical>,
+    rescale: Scale<f64>,
+}
+
+impl<R: NiriRenderer> UiScaledSurfaceRenderElement<R> {
+    /// Scales `inner` by `rescale` around `origin`.
+    pub fn new(
+        inner: WaylandSurfaceRenderElement<R>,
+        origin: Point<i32, Physical>,
+        rescale: Scale<f64>,
+    ) -> Self {
+        Self {
+            inner,
+            origin,
+            rescale,
+        }
+    }
+
+    pub fn into_parts(
+        self,
+    ) -> (
+        WaylandSurfaceRenderElement<R>,
+        Point<i32, Physical>,
+        Scale<f64>,
+    ) {
+        (self.inner, self.origin, self.rescale)
+    }
+}
+
+/// Geometry of an element scaled by `rescale` around `origin`.
+pub fn rescale_geometry(
+    geo: Rectangle<i32, Physical>,
+    origin: Point<i32, Physical>,
+    rescale: Scale<f64>,
+) -> Rectangle<i32, Physical> {
+    let mut geo = geo;
+    geo.loc -= origin;
+    let mut geo = geo.to_f64().upscale(rescale).to_i32_round();
+    geo.loc += origin;
+    geo
+}
+
+impl<R: NiriRenderer> Element for UiScaledSurfaceRenderElement<R> {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        rescale_geometry(self.inner.geometry(scale), self.origin, self.rescale)
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner
+            .damage_since(scale, commit)
+            .into_iter()
+            .map(|rect| rect.to_f64().upscale(self.rescale).to_i32_up())
+            .collect()
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        self.inner
+            .opaque_regions(scale)
+            .into_iter()
+            .map(|rect| rect.to_f64().upscale(self.rescale).to_i32_round())
+            .collect()
+    }
+
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<R: NiriRenderer> RenderElement<R> for UiScaledSurfaceRenderElement<R> {
+    fn draw(
+        &self,
+        frame: &mut R::Frame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), R::Error> {
+        self.inner
+            .draw(frame, src, dst, damage, opaque_regions, cache)
+    }
+
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        self.inner.underlying_storage(renderer)
+    }
+}

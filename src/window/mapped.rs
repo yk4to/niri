@@ -5,7 +5,6 @@ use calloop::timer::Timer;
 use calloop::{LoopHandle, RegistrationToken};
 use niri_config::{Color, Config, CornerRadius, GradientInterpolation, WindowRule};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::{Element as _, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::SpaceElement as _;
@@ -42,6 +41,7 @@ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderEleme
 use crate::render_helpers::surface::{
     push_elements_from_surface_tree, render_snapshot_from_surface_tree,
 };
+use crate::render_helpers::ui_scaled_surface::UiScaledSurfaceRenderElement;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::{background_effect, BakedBuffer, RenderCtx};
 use crate::utils::id::IdCounter;
@@ -63,7 +63,7 @@ fn rescale_surface<R: NiriRenderer>(
     origin: Point<i32, Physical>,
     scale: Scale<f64>,
     ui_scale: f64,
-) -> RescaleRenderElement<WaylandSurfaceRenderElement<R>> {
+) -> UiScaledSurfaceRenderElement<R> {
     let mut rescale = Scale::from(ui_scale);
 
     if elem.transform() == Transform::Normal {
@@ -80,7 +80,7 @@ fn rescale_surface<R: NiriRenderer>(
         }
     }
 
-    RescaleRenderElement::from_element(elem, origin, rescale)
+    UiScaledSurfaceRenderElement::new(elem, origin, rescale)
 }
 
 #[derive(Debug)]
