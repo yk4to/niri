@@ -38,7 +38,7 @@ use crate::utils::id::IdCounter;
 use crate::utils::transaction::{Transaction, TransactionBlocker};
 use crate::utils::{
     ensure_min_max_size, ensure_min_max_size_maybe_zero, output_size, send_scale_transform,
-    ResizeEdge,
+    snap_ui_scale, with_ui_scale, ResizeEdge,
 };
 use crate::window::ResolvedWindowRules;
 
@@ -853,32 +853,42 @@ impl<W: LayoutElement> Workspace<W> {
         is_floating: bool,
         rules: &ResolvedWindowRules,
     ) {
+        // Sizes below are in compositor units; the client works in units of the `scale-factor`
+        // rule, same as Mapped does after mapping.
+        let ui_scale = rules
+            .scale_factor
+            .map_or(1., |f| snap_ui_scale(self.scale.fractional_scale(), f));
+        // Zero means "client picks" and stays zero either way.
+        let to_client = |s: Size<i32, Logical>| s.to_f64().downscale(ui_scale).to_i32_round();
+        let to_comp = |s: Size<i32, Logical>| s.to_f64().upscale(ui_scale).to_i32_round();
+
+        let scale = with_ui_scale(self.scale, ui_scale);
         window.with_surfaces(|surface, data| {
-            send_scale_transform(surface, data, self.scale, self.transform);
+            send_scale_transform(surface, data, scale, self.transform);
         });
 
         let toplevel = window.toplevel().expect("no x11 support");
         let (min_size, max_size) = with_states(toplevel.wl_surface(), |state| {
             let mut guard = state.cached_state.get::<SurfaceCachedState>();
             let current = guard.current();
-            (current.min_size, current.max_size)
+            (to_comp(current.min_size), to_comp(current.max_size))
         });
         toplevel.with_pending_state(|state| {
-            if state.states.contains(xdg_toplevel::State::Fullscreen) {
-                state.size = Some(self.view_size.to_i32_round());
+            let size = if state.states.contains(xdg_toplevel::State::Fullscreen) {
+                self.view_size.to_i32_round()
             } else if state.states.contains(xdg_toplevel::State::Maximized) {
-                state.size = Some(self.working_area.size.to_i32_round());
+                self.working_area.size.to_i32_round()
             } else {
-                let size =
-                    self.new_window_size(width, height, is_floating, rules, (min_size, max_size));
-                state.size = Some(size);
-            }
+                self.new_window_size(width, height, is_floating, rules, (min_size, max_size))
+            };
+            state.size = Some(to_client(size));
 
-            if is_floating {
-                state.bounds = Some(self.floating.new_window_toplevel_bounds(rules));
+            let bounds = if is_floating {
+                self.floating.new_window_toplevel_bounds(rules)
             } else {
-                state.bounds = Some(self.scrolling.new_window_toplevel_bounds(rules));
-            }
+                self.scrolling.new_window_toplevel_bounds(rules)
+            };
+            state.bounds = Some(to_client(bounds));
         });
     }
 

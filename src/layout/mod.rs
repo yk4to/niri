@@ -113,6 +113,7 @@ pub struct SizeFrac;
 niri_render_elements! {
     LayoutElementRenderElement<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        WaylandRescaled = RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
         SolidColor = SolidColorRenderElement,
         BackgroundEffect = BackgroundEffectElement,
     }

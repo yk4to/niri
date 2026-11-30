@@ -1191,6 +1191,10 @@ impl<W: LayoutElement> Tile<W> {
                     // Otherwise, render it normally.
                     LayoutElementRenderElement::Wayland(elem).into()
                 }
+                // FIXME: clip-to-geometry is not applied to rescaled windows.
+                LayoutElementRenderElement::WaylandRescaled(elem) => {
+                    LayoutElementRenderElement::WaylandRescaled(elem).into()
+                }
                 LayoutElementRenderElement::SolidColor(elem) => {
                     // In this branch we're rendering a blocked-out window with a solid
                     // color. We need to render it with a rounded corner shader even if

@@ -45,7 +45,8 @@ use crate::layout::ActivateWindow;
 use crate::niri::{CastTarget, PopupGrabState, State};
 use crate::utils::transaction::Transaction;
 use crate::utils::{
-    get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state, ResizeEdge,
+    get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state,
+    with_ui_scale, ResizeEdge,
 };
 use crate::window::{InitialConfigureState, ResolvedWindowRules, Unmapped, WindowRef};
 
@@ -1205,9 +1206,11 @@ impl State {
             match popup {
                 PopupKind::Xdg(ref popup) => {
                     if !popup.is_initial_configure_sent() {
-                        if let Some(output) = self.output_for_popup(&PopupKind::Xdg(popup.clone()))
-                        {
-                            let scale = output.current_scale();
+                        let popup_kind = PopupKind::Xdg(popup.clone());
+                        if let Some(output) = self.output_for_popup(&popup_kind) {
+                            let ui_scale = find_popup_root_surface(&popup_kind)
+                                .map_or(1., |root| self.niri.ui_scale_for_root(&root));
+                            let scale = with_ui_scale(output.current_scale(), ui_scale);
                             let transform = output.current_transform();
                             with_states(surface, |data| {
                                 send_scale_transform(surface, data, scale, transform);
@@ -1241,7 +1244,7 @@ impl State {
 
         // Figure out if the root is a window or a layer surface.
         if let Some((mapped, _)) = self.niri.layout.find_window_and_output(&root) {
-            self.unconstrain_window_popup(popup, &mapped.window);
+            self.unconstrain_window_popup(popup, &mapped.window, mapped.ui_scale());
         } else if let Some((layer_surface, output)) = self.niri.layout.outputs().find_map(|o| {
             let map = layer_map_for_output(o);
             let layer_surface = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
@@ -1251,10 +1254,15 @@ impl State {
         }
     }
 
-    fn unconstrain_window_popup(&self, popup: &PopupKind, window: &Window) {
+    fn unconstrain_window_popup(&self, popup: &PopupKind, window: &Window, ui_scale: f64) {
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let mut target = self.niri.layout.popup_target_rect(window);
+        let target = self.niri.layout.popup_target_rect(window);
+        // The layout works in compositor units, the positioner in the client's.
+        let mut target = Rectangle::new(
+            target.loc.downscale(ui_scale),
+            target.size.downscale(ui_scale),
+        );
         target.loc -= get_popup_toplevel_coords(popup).to_f64();
 
         self.position_popup_within_rect(popup, target, true);
@@ -1347,13 +1355,16 @@ impl State {
     pub fn update_reactive_popups(&self, window: &Window) {
         let _span = tracy_client::span!("Niri::update_reactive_popups");
 
+        let root = window.toplevel().expect("no x11 support").wl_surface();
+        let ui_scale = self.niri.ui_scale_for_root(root);
+
         for (popup, _) in PopupManager::popups_for_surface(
             window.toplevel().expect("no x11 support").wl_surface(),
         ) {
             match &popup {
                 xdg_popup @ PopupKind::Xdg(popup) => {
                     if popup.with_pending_state(|state| state.positioner.reactive) {
-                        self.unconstrain_window_popup(xdg_popup, window);
+                        self.unconstrain_window_popup(xdg_popup, window, ui_scale);
                         if let Err(err) = popup.send_pending_configure() {
                             warn!("error re-configuring reactive popup: {err:?}");
                         }

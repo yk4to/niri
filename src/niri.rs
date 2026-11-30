@@ -3370,15 +3370,21 @@ impl Niri {
 
         let mapped_hit_data = |(mapped, hit): (&Mapped, HitType)| {
             let window = &mapped.window;
+            let f = mapped.ui_scale();
             let surface_and_pos = if let HitType::Input { win_pos } = hit {
                 let win_pos_within_output = win_pos;
                 window
                     .surface_under(
-                        pos_within_output - win_pos_within_output,
+                        (pos_within_output - win_pos_within_output).downscale(f),
                         WindowSurfaceType::ALL,
                     )
                     .map(|(s, pos_within_window)| {
-                        (s, pos_within_window.to_f64() + win_pos_within_output)
+                        // Pick a focus origin so that (pointer - origin) is in client units.
+                        let origin = pos_within_window.to_f64().upscale(f) + win_pos_within_output;
+                        (
+                            s,
+                            pos_within_output - (pos_within_output - origin).downscale(f),
+                        )
                     })
             } else {
                 None
@@ -3625,6 +3631,13 @@ impl Niri {
         self.global_space
             .outputs()
             .find(|output| output_matches_name(output, target))
+    }
+
+    /// `scale-factor` rule of the window whose root surface is `root`, or 1 if none.
+    pub fn ui_scale_for_root(&self, root: &WlSurface) -> f64 {
+        self.layout
+            .find_window_and_output(root)
+            .map_or(1., |(mapped, _)| mapped.ui_scale())
     }
 
     pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
@@ -5614,7 +5627,7 @@ impl Niri {
         };
         mapped.render(
             ctx,
-            mapped.window.geometry().loc.to_f64(),
+            mapped.geometry_loc(),
             scale,
             alpha,
             XrayPos::default(),

@@ -255,6 +255,28 @@ pub fn is_mapped(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }
 
+/// Adjusts a `scale-factor` so that `output_scale * ui_scale` is a multiple of 1/120.
+///
+/// wp_fractional_scale only carries 1/120 steps. Without snapping, the client renders at a
+/// slightly different scale than niri draws it at, and every frame gets resampled.
+pub fn snap_ui_scale(output_scale: f64, ui_scale: f64) -> f64 {
+    let combined = (output_scale * ui_scale * 120.).round().max(1.) / 120.;
+    combined / output_scale
+}
+
+/// Multiplies an output scale by a window's `scale-factor` rule.
+pub fn with_ui_scale(scale: output::Scale, ui_scale: f64) -> output::Scale {
+    if ui_scale == 1. {
+        return scale;
+    }
+
+    let fractional = scale.fractional_scale() * ui_scale;
+    output::Scale::Custom {
+        advertised_integer: fractional.ceil() as i32,
+        fractional,
+    }
+}
+
 pub fn send_scale_transform(
     surface: &WlSurface,
     data: &SurfaceData,
