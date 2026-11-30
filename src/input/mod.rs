@@ -78,6 +78,7 @@ pub mod scroll_tracker;
 pub mod spatial_movement_grab;
 pub mod swipe_tracker;
 pub mod touch_overview_grab;
+pub mod ui_scale;
 
 use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
 
@@ -3241,7 +3242,13 @@ impl State {
 
             // Prevent the pointer from leaving the confine region, if any.
             if let Some(region) = region {
-                let new_pos_within_surface = new_pos - focus_surface.1;
+                // Use the offset computed for new_pos: with a `scale-factor` window rule, the
+                // offset depends on the pointer position.
+                let surface_loc = under
+                    .surface
+                    .as_ref()
+                    .map_or(focus_surface.1, |(_, loc)| *loc);
+                let new_pos_within_surface = new_pos - surface_loc;
                 if !region.contains(new_pos_within_surface.to_i32_round()) {
                     prevent = true;
                 }

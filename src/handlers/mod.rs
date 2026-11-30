@@ -76,6 +76,7 @@ use smithay::wayland::xdg_activation::{
 
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
+use crate::input::ui_scale::surface_origin;
 use crate::input::has_bind_shadowing_xx_hotkey;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
@@ -128,7 +129,11 @@ impl SeatHandler for State {
         &mut self,
         start_data: pointer::GrabStartData<Self>,
     ) -> impl pointer::PointerGrab<Self> {
-        ClickGrab::new(start_data)
+        let ui_scale = start_data
+            .focus
+            .as_ref()
+            .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
+        ClickGrab::new(start_data, ui_scale)
     }
 }
 
@@ -182,6 +187,11 @@ impl PointerConstraintsHandler for State {
         if surface_under_pointer != surface {
             return;
         }
+
+        // The hint is in client units.
+        let ui_scale = self.niri.ui_scale_for_surface(surface);
+        let origin = surface_origin(pointer.current_location(), origin, ui_scale);
+        let location = location.upscale(ui_scale);
 
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
@@ -286,7 +296,11 @@ impl PointerWarpHandler for State {
         let Some((_, focused_origin)) = focus.filter(|(focus, _)| *focus == focused) else {
             return;
         };
-        let target = focused_origin - focused_offset + target_offset + pos;
+
+        // Surface offsets and pos are in client units.
+        let ui_scale = self.niri.ui_scale_for_surface(&focused);
+        let focused_origin = surface_origin(ref_loc, focused_origin, ui_scale);
+        let target = focused_origin + (target_offset - focused_offset + pos).upscale(ui_scale);
 
         let under = self.niri.contents_under(target);
         let target_surface = under.surface.as_ref().map(|(surface, _)| surface);
@@ -306,7 +320,9 @@ impl PointerWarpHandler for State {
                         return false;
                     };
 
-                    let local = (target - focused_origin).to_i32_round();
+                    let local = (target - focused_origin)
+                        .downscale(ui_scale)
+                        .to_i32_round();
                     confine.region().is_none_or(|region| region.contains(local))
                 }
             }

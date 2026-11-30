@@ -7,6 +7,8 @@ use smithay::input::pointer::{
 use smithay::input::SeatHandler;
 use smithay::utils::{Logical, Point};
 
+use super::ui_scale::{surface_offset, surface_origin};
+
 // ClickGrab from Smithay, but without the grab location updates.
 //
 // When clicking on a partially off-screen window, such that it will scroll into the view, updating
@@ -17,15 +19,30 @@ use smithay::utils::{Logical, Point};
 // you hold and keep moving, but that can't cause mistakes as easily, so it's the lesser evil.
 pub struct ClickGrab<D: SeatHandler> {
     start_data: GrabStartData<D>,
+    /// Focused surface and its real origin, see [`super::ui_scale`].
     focus: Option<(D::PointerFocus, Point<f64, Logical>)>,
+    ui_scale: f64,
 }
 
 impl<D: SeatHandler> ClickGrab<D> {
-    pub fn new(start_data: GrabStartData<D>) -> Self {
+    pub fn new(start_data: GrabStartData<D>, ui_scale: f64) -> Self {
+        let focus = start_data.focus.clone().map(|(surface, offset)| {
+            let origin = surface_origin(start_data.location, offset, ui_scale);
+            (surface, origin)
+        });
         Self {
-            focus: start_data.focus.clone(),
             start_data,
+            focus,
+            ui_scale,
         }
+    }
+
+    fn focus(
+        &self,
+        location: Point<f64, Logical>,
+    ) -> Option<(D::PointerFocus, Point<f64, Logical>)> {
+        let (surface, origin) = self.focus.clone()?;
+        Some((surface, surface_offset(location, origin, self.ui_scale)))
     }
 }
 
@@ -37,7 +54,7 @@ impl<D: SeatHandler + 'static> PointerGrab<D> for ClickGrab<D> {
         _focus: Option<(<D as SeatHandler>::PointerFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        handle.motion(data, self.focus.clone(), event);
+        handle.motion(data, self.focus(event.location), event);
     }
 
     fn relative_motion(
