@@ -326,9 +326,25 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         type_: dnd::GrabType,
     ) {
+        // The surface the drag started from, to draw the icon at its window's scale-factor.
+        let origin = match type_ {
+            dnd::GrabType::Pointer => seat
+                .get_pointer()
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|data| data.focus)
+                .map(|(surface, _)| surface),
+            dnd::GrabType::Touch => seat
+                .get_touch()
+                .and_then(|touch| touch.grab_start_data())
+                .and_then(|data| data.focus)
+                .map(|(surface, _)| surface),
+        };
+        let ui_scale = origin.map_or(1., |surface| self.niri.ui_scale_for_surface(&surface));
+
         self.niri.dnd_icon = icon.map(|surface| DndIcon {
             surface,
             offset: Point::new(0, 0),
+            ui_scale,
         });
 
         match type_ {

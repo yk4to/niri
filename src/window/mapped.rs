@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use niri_config::{Color, Config, CornerRadius, GradientInterpolation, WindowRule};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
-use smithay::backend::renderer::element::{Element as _, Kind};
+use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::SpaceElement as _;
 use smithay::desktop::{PopupKind, PopupManager, Window};
@@ -12,7 +12,7 @@ use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_to
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource as _;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Serial, Size, Transform};
+use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size, Transform};
 use smithay::wayland::compositor::{remove_pre_commit_hook, with_states, HookId, SurfaceData};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{
@@ -47,36 +47,6 @@ use crate::utils::{
     with_toplevel_last_uncommitted_configure, with_toplevel_role, with_toplevel_role_and_current,
     with_ui_scale, ResizeEdge,
 };
-
-/// Shrinks or grows a client surface by its window's `scale-factor` around `origin`.
-///
-/// When the client rendered at the scale niri asked for, its buffer is within a pixel or two
-/// of the scaled size; in that case the scale is nudged per axis so that buffer pixels map 1:1
-/// to output pixels instead of being resampled by a rounding error.
-fn rescale_surface<R: NiriRenderer>(
-    elem: WaylandSurfaceRenderElement<R>,
-    origin: Point<i32, Physical>,
-    scale: Scale<f64>,
-    ui_scale: f64,
-) -> UiScaledSurfaceRenderElement<R> {
-    let mut rescale = Scale::from(ui_scale);
-
-    if elem.transform() == Transform::Normal {
-        let geo = elem.geometry(scale).size.to_f64();
-        let buf = elem.src().size;
-        let snap = |geo: f64, buf: f64| {
-            (geo > 0. && (buf - geo * ui_scale).abs() <= 2.).then(|| buf / geo)
-        };
-        if let Some(x) = snap(geo.w, buf.w) {
-            rescale.x = x;
-        }
-        if let Some(y) = snap(geo.h, buf.h) {
-            rescale.y = y;
-        }
-    }
-
-    UiScaledSurfaceRenderElement::new(elem, origin, rescale)
-}
 
 #[derive(Debug)]
 pub struct Mapped {
@@ -893,7 +863,7 @@ impl LayoutElement for Mapped {
                 if f == 1. {
                     push(elem.into())
                 } else {
-                    push(rescale_surface(elem, origin, scale, f).into())
+                    push(UiScaledSurfaceRenderElement::from_surface(elem, origin, scale, f).into())
                 }
             };
             push_elements_from_surface_tree(
@@ -947,7 +917,10 @@ impl LayoutElement for Mapped {
                     if f == 1. {
                         push(elem.into())
                     } else {
-                        push(rescale_surface(elem, origin, scale, f).into())
+                        push(
+                            UiScaledSurfaceRenderElement::from_surface(elem, origin, scale, f)
+                                .into(),
+                        )
                     }
                 },
             );

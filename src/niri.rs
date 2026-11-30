@@ -159,6 +159,7 @@ use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
+use crate::render_helpers::ui_scaled_surface::UiScaledSurfaceRenderElement;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
     encompassing_geo, render_to_dmabuf, render_to_encompassing_texture, render_to_shm,
@@ -180,7 +181,7 @@ use crate::utils::xwayland::satellite::Satellite;
 use crate::utils::{
     center, center_f64, expand_home, get_monotonic_time, ipc_transform_to_smithay, is_mapped,
     logical_output, make_screenshot_path, output_matches_name, output_size, panel_orientation,
-    send_scale_transform, write_png_rgba8, xwayland,
+    send_scale_transform, with_ui_scale, write_png_rgba8, xwayland,
 };
 use crate::window::mapped::MappedId;
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
@@ -445,6 +446,8 @@ impl PointerVisibility {
 pub struct DndIcon {
     pub surface: WlSurface,
     pub offset: Point<i32, Logical>,
+    /// `scale-factor` of the window the drag started from, so the icon matches its contents.
+    pub ui_scale: f64,
 }
 
 pub struct OutputState {
@@ -3772,8 +3775,10 @@ impl Niri {
         }
 
         if let Some(dnd_icon) = self.dnd_icon.as_ref() {
-            let pointer_pos =
-                (pointer_pos + dnd_icon.offset.to_f64()).to_physical_precise_round(output_scale);
+            // The icon comes in its client's units, like the window it was dragged from.
+            let ui_scale = dnd_icon.ui_scale;
+            let pointer_pos = (pointer_pos + dnd_icon.offset.to_f64().upscale(ui_scale))
+                .to_physical_precise_round(output_scale);
             push_elements_from_surface_tree(
                 renderer,
                 &dnd_icon.surface,
@@ -3781,7 +3786,19 @@ impl Niri {
                 output_scale,
                 1.,
                 Kind::ScanoutCandidate,
-                &mut |elem| push(elem.into()),
+                &mut |elem| {
+                    if ui_scale == 1. {
+                        push(elem.into());
+                    } else {
+                        let elem = UiScaledSurfaceRenderElement::from_surface(
+                            elem,
+                            pointer_pos,
+                            output_scale,
+                            ui_scale,
+                        );
+                        push(elem.into());
+                    }
+                },
             );
         }
     }
@@ -3930,7 +3947,10 @@ impl Niri {
                         send_scale_transform(
                             surface,
                             data,
-                            output::Scale::Fractional(dnd_scale),
+                            with_ui_scale(
+                                output::Scale::Fractional(dnd_scale),
+                                self.dnd_icon.as_ref().map_or(1., |icon| icon.ui_scale),
+                            ),
                             dnd_transform,
                         );
                     });
@@ -3984,7 +4004,10 @@ impl Niri {
                     send_scale_transform(
                         surface,
                         data,
-                        output::Scale::Fractional(dnd_scale),
+                        with_ui_scale(
+                            output::Scale::Fractional(dnd_scale),
+                            self.dnd_icon.as_ref().map_or(1., |icon| icon.ui_scale),
+                        ),
                         dnd_transform,
                     );
                 });
@@ -6517,6 +6540,7 @@ fn scale_relocate_crop<E: Element>(
 niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        WaylandUiScaled = UiScaledSurfaceRenderElement<R>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
     }
 }

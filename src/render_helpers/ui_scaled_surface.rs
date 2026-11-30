@@ -31,6 +31,36 @@ impl<R: NiriRenderer> UiScaledSurfaceRenderElement<R> {
         }
     }
 
+    /// Scales a client surface by its window's `scale-factor` around `origin`.
+    ///
+    /// When the client rendered at the scale niri asked for, its buffer is within a pixel or
+    /// two of the scaled size; in that case the scale is nudged per axis so that buffer pixels
+    /// map 1:1 to output pixels instead of being resampled by a rounding error.
+    pub fn from_surface(
+        inner: WaylandSurfaceRenderElement<R>,
+        origin: Point<i32, Physical>,
+        scale: Scale<f64>,
+        ui_scale: f64,
+    ) -> Self {
+        let mut rescale = Scale::from(ui_scale);
+
+        if inner.transform() == Transform::Normal {
+            let geo = inner.geometry(scale).size.to_f64();
+            let buf = inner.src().size;
+            let snap = |geo: f64, buf: f64| {
+                (geo > 0. && (buf - geo * ui_scale).abs() <= 2.).then(|| buf / geo)
+            };
+            if let Some(x) = snap(geo.w, buf.w) {
+                rescale.x = x;
+            }
+            if let Some(y) = snap(geo.h, buf.h) {
+                rescale.y = y;
+            }
+        }
+
+        Self::new(inner, origin, rescale)
+    }
+
     pub fn into_parts(
         self,
     ) -> (

@@ -628,7 +628,7 @@ The factor is rounded so that the resulting fractional scale is a multiple of 1/
 
 Borders, focus rings and shadows drawn by niri, and the cursor, are not affected.
 
-Drag-and-drop icons dragged out of a scaled window are drawn at the output scale.
+Drag-and-drop icons dragged out of a scaled window are drawn at its scale too.
 
 ```kdl
 // Make GTK apps closer in size to macOS apps.
