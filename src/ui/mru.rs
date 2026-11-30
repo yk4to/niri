@@ -394,6 +394,20 @@ impl Thumbnail {
                 ThumbnailRenderElement::LayoutElement(elem)
             }
             LayoutElementRenderElement::WaylandRescaled(elem) => {
+                // Same as above, for windows with a `scale-factor` rule.
+                if let Some(shader) = clip_shader.clone() {
+                    if ClippedSurfaceRenderElement::will_clip_ui_scaled(&elem, s, geo, radius) {
+                        let elem = ClippedSurfaceRenderElement::new_ui_scaled(
+                            elem,
+                            s,
+                            geo,
+                            shader.clone(),
+                            radius,
+                        );
+                        return ThumbnailRenderElement::ClippedSurface(elem);
+                    }
+                }
+
                 ThumbnailRenderElement::LayoutElement(LayoutElementRenderElement::WaylandRescaled(
                     elem,
                 ))
