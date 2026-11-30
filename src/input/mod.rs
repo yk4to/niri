@@ -2387,6 +2387,25 @@ impl State {
         }
     }
 
+    /// Relative motion in the units of the client that owns `surface`.
+    ///
+    /// relative-pointer deltas are in surface-local units, which differ from compositor units
+    /// for windows with a `scale-factor` rule.
+    fn relative_motion_event(
+        &self,
+        surface: Option<&WlSurface>,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        utime: u64,
+    ) -> RelativeMotionEvent {
+        let ui_scale = surface.map_or(1., |surface| self.niri.ui_scale_for_surface(surface));
+        RelativeMotionEvent {
+            delta: delta.downscale(ui_scale),
+            delta_unaccel: delta_unaccel.downscale(ui_scale),
+            utime,
+        }
+    }
+
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
         // Any of the early returns here mean that the pointer is not inside the hot corner.
@@ -2446,15 +2465,13 @@ impl State {
 
             // If the pointer is locked, only send relative motion.
             if pointer_locked {
-                pointer.relative_motion(
-                    self,
-                    Some(under.clone()),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
-                    },
+                let relative = self.relative_motion_event(
+                    Some(&under.0),
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
                 );
+                pointer.relative_motion(self, Some(under.clone()), &relative);
 
                 pointer.frame(self);
 
@@ -2569,15 +2586,13 @@ impl State {
             }
 
             if prevent {
-                pointer.relative_motion(
-                    self,
-                    Some(focus_surface),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
-                    },
+                let relative = self.relative_motion_event(
+                    Some(&focus_surface.0),
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
                 );
+                pointer.relative_motion(self, Some(focus_surface), &relative);
 
                 pointer.frame(self);
 
@@ -2599,15 +2614,13 @@ impl State {
             },
         );
 
-        pointer.relative_motion(
-            self,
-            under.surface,
-            &RelativeMotionEvent {
-                delta: event.delta(),
-                delta_unaccel: event.delta_unaccel(),
-                utime: event.time(),
-            },
+        let relative = self.relative_motion_event(
+            under.surface.as_ref().map(|(surface, _)| surface),
+            event.delta(),
+            event.delta_unaccel(),
+            event.time(),
         );
+        pointer.relative_motion(self, under.surface, &relative);
 
         pointer.frame(self);
 
@@ -3062,9 +3075,7 @@ impl State {
                 .filter(|(surface, _)| pointer.current_focus().as_ref() == Some(surface));
             let ui_scale = focus
                 .as_ref()
-                .map(|(surface, _)| self.niri.find_root_shell_surface(surface))
-                .and_then(|root| self.niri.layout.find_window_and_output(&root).unzip().0)
-                .map_or(1., |mapped| mapped.ui_scale());
+                .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
 
             if ui_scale != 1. {
                 let start_data = PointerGrabStartData {

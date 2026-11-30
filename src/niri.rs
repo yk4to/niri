@@ -3640,6 +3640,11 @@ impl Niri {
             .map_or(1., |(mapped, _)| mapped.ui_scale())
     }
 
+    /// `scale-factor` rule of the window that `surface` belongs to, or 1 if none.
+    pub fn ui_scale_for_surface(&self, surface: &WlSurface) -> f64 {
+        self.ui_scale_for_root(&self.find_root_shell_surface(surface))
+    }
+
     pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
         // Check the main layout.
         let win_out = self.layout.find_window_and_output(root);
