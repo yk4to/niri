@@ -526,7 +526,14 @@ impl Mapped {
             LayoutElement::set_preferred_scale_transform(self, scale, transform);
         }
 
-        let ratio = old / new;
+        self.rescale_pending_size(old / new);
+        self.needs_configure = true;
+    }
+
+    /// Multiplies the pending configure size and bounds, which are in client units, by `ratio`.
+    ///
+    /// A differing pending size makes the next `send_pending_configure()` send it.
+    fn rescale_pending_size(&self, ratio: f64) {
         let rescale = |size: &mut Size<i32, Logical>| {
             // Zero means the client picks that dimension.
             if size.w != 0 {
@@ -544,7 +551,6 @@ impl Mapped {
                 rescale(bounds);
             }
         });
-        self.needs_configure = true;
     }
 
     pub fn recompute_window_rules_if_needed(
@@ -1163,8 +1169,23 @@ impl LayoutElement for Mapped {
     }
 
     fn set_preferred_scale_transform(&self, scale: output::Scale, transform: Transform) {
+        // The snapped scale-factor depends on the output scale, so moving to an output with a
+        // different scale changes it slightly. Keep the on-screen size by rescaling the pending
+        // client size; the first call only records the scale.
+        let old_ui_scale = self
+            .output_scale_transform
+            .get()
+            .is_some()
+            .then(|| self.ui_scale());
         self.output_scale_transform.set(Some((scale, transform)));
-        let scale = with_ui_scale(scale, self.ui_scale());
+        let ui_scale = self.ui_scale();
+        if let Some(old_ui_scale) = old_ui_scale {
+            if old_ui_scale != ui_scale {
+                self.rescale_pending_size(old_ui_scale / ui_scale);
+            }
+        }
+
+        let scale = with_ui_scale(scale, ui_scale);
         self.window.with_surfaces(|surface, data| {
             send_scale_transform(surface, data, scale, transform);
         });
