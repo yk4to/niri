@@ -1,3 +1,46 @@
+> [!IMPORTANT]
+> **This is a personal fork of [niri](https://github.com/niri-wm/niri), not the official project.**
+> Please do not report problems with this fork to upstream niri.
+
+## About this fork
+
+This fork adds a `scale-factor` [window rule](docs/wiki/Configuration:-Window-Rules.md#scale-factor) that draws a window's contents larger or smaller than its output's scale, while the window keeps its size in the layout.
+It exists to bring GTK 4 / libadwaita apps, whose paddings and icons are larger than macOS's, down to macOS proportions.
+
+```kdl
+window-rule {
+    match app-id=r#"^org\.gnome\."#
+
+    scale-factor 0.886
+}
+```
+
+The window is told a size divided by the factor and a fractional scale multiplied by it, so it renders straight at the final size: text stays sharp instead of being resampled.
+
+- **Branch:** `feat/window-scale-factor`, based on niri **v26.04**. It is rebased onto new niri releases, so expect force pushes.
+- **Handled:** rendering (popups, subsurfaces, open/close animations, screenshots and screencasts), `clip-to-geometry` and `geometry-corner-radius`, input hit-testing, pointer and touch drags, relative pointer motion, popup placement, drag-and-drop icons, the Alt-Tab switcher, and moving windows between outputs with different scales.
+- **Not affected:** layer-shell surfaces (bars, launchers, notifications), and niri's own borders, focus rings, shadows and cursor.
+- **Not tested yet:** touch input, input method popups, moving windows between real monitors, and Xwayland windows.
+- **Text size:** the factor shrinks text too. To keep text the same size, raise the app's font size by `1 / scale-factor` (for GTK 4, a `gtk.css` rule such as `window { font-size: 11pt; }`).
+
+### Using it with Nix
+
+Override nixpkgs' `niri` to reuse its packaging.
+Pin `version` and `cargoHash` to this fork's, or the build breaks once nixpkgs moves to a newer niri:
+
+```nix
+# inputs.niri-src = { url = "github:yk4to/niri/feat/window-scale-factor"; flake = false; };
+niri = prev.niri.overrideAttrs {
+  version = "26.04";
+  src = inputs.niri-src;
+  cargoHash = "sha256-gfnalA3qI3a9h3PvsxgQLCrzapfjLLkxhTMJpwRh+ro=";
+};
+```
+
+The rest of this README is upstream's.
+
+---
+
 <h1 align="center"><img alt="niri" src="https://github.com/user-attachments/assets/07d05cd0-d5dc-4a28-9a35-51bae8f119a0"></h1>
 <p align="center">A scrollable-tiling Wayland compositor.</p>
 <p align="center">
