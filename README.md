@@ -1,3 +1,150 @@
+> [!IMPORTANT]
+> **This is a personal fork of [niri](https://github.com/niri-wm/niri), not the official project.**
+> Please do not report problems with this fork to upstream niri.
+
+## About this fork
+
+This fork adds window rules that upstream niri does not have yet.
+Each one lives on its own branch based on a niri release, and `integration` merges them all; it is the branch to build.
+
+| Branch | Adds |
+| --- | --- |
+| `feat/window-scale-factor` | [`scale-factor`](#scale-factor) |
+| `feat/keep-aspect-ratio` | [`keep-aspect-ratio`](#keep-aspect-ratio) |
+| `feat/remember-floating-position` | [`remember-floating-position`](#remember-floating-position) |
+| `feat/sticky-floating` | [`sticky`](#sticky) |
+| `feat/focus-on-click` | [`focus-on-click`](#focus-on-click) |
+| `feat/corner-radius-exponent` | [`geometry-corner-radius-exponent`](#geometry-corner-radius-exponent) |
+| `feat/continuous-corners` | [`geometry-corner-radius-exponent "continuous"`](#continuous-corners) |
+
+All branches are based on niri **v26.04**, except `feat/continuous-corners`, which builds on `feat/corner-radius-exponent`.
+On a new niri release, every feature branch is rebased onto it and `integration` is rebuilt from scratch, so expect force pushes.
+
+### `scale-factor`
+
+A [window rule](docs/wiki/Configuration:-Window-Rules.md#scale-factor) that draws a window's contents larger or smaller than its output's scale, while the window keeps its size in the layout.
+It exists to bring GTK 4 / libadwaita apps, whose paddings and icons are larger than macOS's, down to macOS proportions.
+
+```kdl
+window-rule {
+    match app-id=r#"^org\.gnome\."#
+
+    scale-factor 0.886
+}
+```
+
+The window is told a size divided by the factor and a fractional scale multiplied by it, so it renders straight at the final size: text stays sharp instead of being resampled.
+
+- **Handled:** rendering (popups, subsurfaces, open/close animations, screenshots and screencasts), `clip-to-geometry` and `geometry-corner-radius`, input hit-testing, pointer and touch drags, relative pointer motion, popup placement, drag-and-drop icons, the Alt-Tab switcher, and moving windows between outputs with different scales.
+- **Not affected:** layer-shell surfaces (bars, launchers, notifications), and niri's own borders, focus rings, shadows and cursor.
+- **Not tested yet:** touch input, input method popups, moving windows between real monitors, and Xwayland windows.
+- **Text size:** the factor shrinks text too. To keep text the same size, raise the app's font size by `1 / scale-factor` (for GTK 4, a `gtk.css` rule such as `window { font-size: 11pt; }`).
+
+### `keep-aspect-ratio`
+
+A [window rule](docs/wiki/Configuration:-Window-Rules.md#keep-aspect-ratio) that keeps a floating window's aspect ratio while it is resized with the mouse, so picture-in-picture videos get no black bars.
+Upstream discussions: [#2462](https://github.com/niri-wm/niri/discussions/2462), [#2988](https://github.com/niri-wm/niri/discussions/2988).
+The implementation comes from [etrobert/setup#1797](https://github.com/etrobert/setup/pull/1797).
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    keep-aspect-ratio true
+}
+```
+
+### `remember-floating-position`
+
+A [window rule](docs/wiki/Configuration:-Window-Rules.md#remember-floating-position) that opens a floating window where the last one with the same app ID and title was closed, so a picture-in-picture moved aside stays there for the next video.
+The position is kept from the nearest corner of the working area, so a window of another size stays in that corner.
+It is kept in memory only.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-floating true
+    remember-floating-position true
+}
+```
+
+### `sticky`
+
+A [window rule](docs/wiki/Configuration:-Window-Rules.md#sticky) that keeps a floating window on screen across workspace switches, like picture-in-picture on macOS.
+Upstream issue: [#932](https://github.com/niri-wm/niri/issues/932).
+
+The window moves to the active workspace whenever that changes, and while the workspaces slide it is drawn and hit-tested at a fixed place on top of them, so it never moves on screen.
+In the overview it shows on the active workspace.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-floating true
+    sticky true
+}
+```
+
+### `focus-on-click`
+
+A [window rule](docs/wiki/Configuration:-Window-Rules.md#focus-on-click) that, set to `false`, lets you click a window without focusing it, so keyboard focus stays on the window you were using after pausing or moving a picture-in-picture video.
+The click still reaches the window; tapping, tablet pens, Mod+mouse moves and resizes, and focus-follows-mouse don't focus it either.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-focused false
+    focus-on-click false
+}
+```
+
+### `geometry-corner-radius-exponent`
+
+A [window rule](docs/wiki/Configuration:-Window-Rules.md#geometry-corner-radius-exponent) that makes rounded corners superellipses (`x^n + y^n = 1`), so they ease into the edges like macOS's continuous corners instead of being circular arcs.
+It is upstream pull request [#4006](https://github.com/niri-wm/niri/pull/4006), ported to v26.04; in `integration` it also applies to windows with a `scale-factor` rule.
+
+```kdl
+window-rule {
+    geometry-corner-radius 20
+    geometry-corner-radius-exponent 4
+    clip-to-geometry true
+}
+```
+
+### Continuous corners
+
+`geometry-corner-radius-exponent "continuous"` rounds corners with Apple's continuous-corner curve instead of a superellipse: the path [PaintCode reverse-engineered from iOS 7](https://www.paintcodeapp.com/blogpost/code-for-ios-7-rounded-rectangles), which macOS windows use too.
+The curve eases into the edges over 1.528 times the radius, and like Apple, the radius shrinks to fit small windows.
+The radius is the one Apple uses, so 20 matches a macOS window.
+
+```kdl
+window-rule {
+    geometry-corner-radius 20
+    geometry-corner-radius-exponent "continuous"
+    clip-to-geometry true
+}
+```
+
+### Using it with Nix
+
+Override nixpkgs' `niri` to reuse its packaging.
+Pin `version` and `cargoHash` to this fork's, or the build breaks once nixpkgs moves to a newer niri:
+
+```nix
+# inputs.niri-src = { url = "github:yk4to/niri/integration"; flake = false; };
+niri = prev.niri.overrideAttrs {
+  version = "26.04";
+  src = inputs.niri-src;
+  cargoHash = "sha256-gfnalA3qI3a9h3PvsxgQLCrzapfjLLkxhTMJpwRh+ro=";
+};
+```
+
+The rest of this README is upstream's.
+
+---
+
 <h1 align="center"><img alt="niri" src="https://github.com/user-attachments/assets/07d05cd0-d5dc-4a28-9a35-51bae8f119a0"></h1>
 <p align="center">A scrollable-tiling Wayland compositor.</p>
 <p align="center">
