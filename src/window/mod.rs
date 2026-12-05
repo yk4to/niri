@@ -108,6 +108,9 @@ pub struct ResolvedWindowRules {
     /// Whether to clip this window to its geometry, including the corner radius.
     pub clip_to_geometry: Option<bool>,
 
+    /// Whether interactive resizing of this floating window keeps its aspect ratio.
+    pub keep_aspect_ratio: Option<bool>,
+
     /// Whether to bob this window up and down.
     pub baba_is_float: Option<bool>,
 
@@ -292,6 +295,9 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.clip_to_geometry {
                     resolved.clip_to_geometry = Some(x);
+                }
+                if let Some(x) = rule.keep_aspect_ratio {
+                    resolved.keep_aspect_ratio = Some(x);
                 }
                 if let Some(x) = rule.baba_is_float {
                     resolved.baba_is_float = Some(x);

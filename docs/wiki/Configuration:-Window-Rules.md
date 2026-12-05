@@ -98,6 +98,7 @@ window-rule {
 
     geometry-corner-radius 12
     clip-to-geometry true
+    keep-aspect-ratio true
     tiled-state true
     baba-is-float true
 
@@ -905,6 +906,23 @@ layout {
 window-rule {
     geometry-corner-radius 12
     clip-to-geometry true
+}
+```
+
+#### `keep-aspect-ratio`
+
+Keep the aspect ratio of a floating window while resizing it interactively with the mouse.
+The ratio is the one the window had when the resize started.
+Dragging a side scales the other axis to match; dragging a corner fits the window inside the pointer, so one edge follows the pointer and the other stays inside it.
+
+Only interactive resizes of floating windows are affected; tiled windows and size changes from actions such as `set-window-width` are not.
+
+```kdl
+// Keep picture-in-picture videos free of black bars.
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    keep-aspect-ratio true
 }
 ```
 

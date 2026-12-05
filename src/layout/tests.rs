@@ -348,10 +348,12 @@ prop_compose! {
     fn arbitrary_rules()(
         focus_ring in arbitrary_focus_ring(),
         border in arbitrary_border(),
+        keep_aspect_ratio in prop::option::of(any::<bool>()),
     ) -> ResolvedWindowRules {
         ResolvedWindowRules {
             focus_ring,
             border,
+            keep_aspect_ratio,
             ..ResolvedWindowRules::default()
         }
     }
@@ -3083,6 +3085,68 @@ fn interactive_resize_to_negative() {
         },
     ];
     check_ops(ops);
+}
+
+fn interactive_resize_keeping_aspect_ratio(
+    edges: ResizeEdge,
+    dx: f64,
+    dy: f64,
+) -> Size<i32, Logical> {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams {
+                is_floating: true,
+                bbox: Rectangle::from_size(Size::from((160, 90))),
+                rules: Some(ResolvedWindowRules {
+                    keep_aspect_ratio: Some(true),
+                    ..ResolvedWindowRules::default()
+                }),
+                ..TestWindowParams::new(1)
+            },
+        },
+        Op::InteractiveResizeBegin { window: 1, edges },
+        Op::InteractiveResizeUpdate { window: 1, dx, dy },
+    ];
+
+    let layout = check_ops(ops);
+    let (_, win) = layout.windows().next().unwrap();
+    win.requested_size().unwrap()
+}
+
+#[test]
+fn interactive_resize_keeps_aspect_ratio() {
+    let size = |w, h| Size::from((w, h));
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::RIGHT, 80., 0.),
+        size(240, 135)
+    );
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::LEFT, 80., 0.),
+        size(80, 45)
+    );
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::TOP, 0., -90.),
+        size(320, 180)
+    );
+    // On a corner, the window fits inside the pointer: the smaller scale wins.
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::BOTTOM_RIGHT, 80., 90.),
+        size(240, 135)
+    );
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::BOTTOM_RIGHT, 160., 9.),
+        size(176, 99)
+    );
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::TOP_LEFT, -160., -9.),
+        size(176, 99)
+    );
+    // Shrinking too.
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::TOP_LEFT, 80., 9.),
+        size(80, 45)
+    );
 }
 
 #[test]
