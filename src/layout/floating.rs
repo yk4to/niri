@@ -1147,15 +1147,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
                 scale_y = Some((original_window_size.h + dy) / original_window_size.h);
             }
 
-            // On a corner, follow whichever axis the pointer moved further along.
+            // On a corner, fit the window inside the pointer like macOS does: one edge follows
+            // the pointer and the other stays inside it.
             let scale = match (scale_x, scale_y) {
-                (Some(x), Some(y)) => {
-                    if (x - 1.).abs() >= (y - 1.).abs() {
-                        x
-                    } else {
-                        y
-                    }
-                }
+                (Some(x), Some(y)) => x.min(y),
                 (Some(s), None) | (None, Some(s)) => s,
                 (None, None) => return true,
             };

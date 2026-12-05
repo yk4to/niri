@@ -3129,14 +3129,23 @@ fn interactive_resize_keeps_aspect_ratio() {
         interactive_resize_keeping_aspect_ratio(ResizeEdge::TOP, 0., -90.),
         size(320, 180)
     );
-    // On a corner, the axis that moved further wins.
+    // On a corner, the window fits inside the pointer: the smaller scale wins.
     assert_eq!(
-        interactive_resize_keeping_aspect_ratio(ResizeEdge::BOTTOM_RIGHT, 10., 90.),
-        size(320, 180)
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::BOTTOM_RIGHT, 80., 90.),
+        size(240, 135)
     );
     assert_eq!(
         interactive_resize_keeping_aspect_ratio(ResizeEdge::BOTTOM_RIGHT, 160., 9.),
-        size(320, 180)
+        size(176, 99)
+    );
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::TOP_LEFT, -160., -9.),
+        size(176, 99)
+    );
+    // Shrinking too.
+    assert_eq!(
+        interactive_resize_keeping_aspect_ratio(ResizeEdge::TOP_LEFT, 80., 9.),
+        size(80, 45)
     );
 }
 

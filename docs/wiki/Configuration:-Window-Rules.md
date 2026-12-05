@@ -891,7 +891,7 @@ window-rule {
 
 Keep the aspect ratio of a floating window while resizing it interactively with the mouse.
 The ratio is the one the window had when the resize started.
-Dragging a side scales the other axis to match; dragging a corner follows whichever axis the pointer moved further along.
+Dragging a side scales the other axis to match; dragging a corner fits the window inside the pointer, so one edge follows the pointer and the other stays inside it.
 
 Only interactive resizes of floating windows are affected; tiled windows and size changes from actions such as `set-window-width` are not.
 
