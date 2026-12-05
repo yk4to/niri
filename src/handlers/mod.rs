@@ -13,7 +13,7 @@ use std::time::Duration;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::input::{InputEvent, TabletToolDescriptor};
-use smithay::desktop::{PopupKind, PopupManager};
+use smithay::desktop::{find_popup_root_surface, PopupKind, PopupManager};
 use smithay::input::dnd::{self, DnDGrab, DndGrabHandler, DndTarget};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, Focus, PointerHandle};
 use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
@@ -89,7 +89,7 @@ use crate::protocols::virtual_pointer::{
     VirtualPointerInputBackend, VirtualPointerManagerState, VirtualPointerMotionAbsoluteEvent,
     VirtualPointerMotionEvent,
 };
-use crate::utils::{output_size, send_scale_transform};
+use crate::utils::{output_size, send_scale_transform, with_ui_scale};
 use crate::{
     delegate_ext_workspace, delegate_foreign_toplevel, delegate_gamma_control,
     delegate_mutter_x11_interop, delegate_output_management, delegate_screencopy,
@@ -223,7 +223,10 @@ impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: PopupSurface) {
         let popup = PopupKind::InputMethod(surface);
         if let Some(output) = self.output_for_popup(&popup) {
-            let scale = output.current_scale();
+            // The popup is drawn with its window's `scale-factor`, so render it at that scale.
+            let ui_scale = find_popup_root_surface(&popup)
+                .map_or(1., |root| self.niri.ui_scale_for_root(&root));
+            let scale = with_ui_scale(output.current_scale(), ui_scale);
             let transform = output.current_transform();
             let wl_surface = popup.wl_surface();
             with_states(wl_surface, |data| {
@@ -323,9 +326,25 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         type_: dnd::GrabType,
     ) {
+        // The surface the drag started from, to draw the icon at its window's scale-factor.
+        let origin = match type_ {
+            dnd::GrabType::Pointer => seat
+                .get_pointer()
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|data| data.focus)
+                .map(|(surface, _)| surface),
+            dnd::GrabType::Touch => seat
+                .get_touch()
+                .and_then(|touch| touch.grab_start_data())
+                .and_then(|data| data.focus)
+                .map(|(surface, _)| surface),
+        };
+        let ui_scale = origin.map_or(1., |surface| self.niri.ui_scale_for_surface(&surface));
+
         self.niri.dnd_icon = icon.map(|surface| DndIcon {
             surface,
             offset: Point::new(0, 0),
+            ui_scale,
         });
 
         match type_ {

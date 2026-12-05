@@ -37,14 +37,15 @@ use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderEleme
 use crate::render_helpers::surface::{
     push_elements_from_surface_tree, render_snapshot_from_surface_tree,
 };
+use crate::render_helpers::ui_scaled_surface::UiScaledSurfaceRenderElement;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::{background_effect, BakedBuffer, RenderCtx, RenderTarget};
 use crate::utils::id::IdCounter;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
-    get_credentials_for_surface, send_scale_transform, update_tiled_state,
+    get_credentials_for_surface, send_scale_transform, snap_ui_scale, update_tiled_state,
     with_toplevel_last_uncommitted_configure, with_toplevel_role, with_toplevel_role_and_current,
-    ResizeEdge,
+    with_ui_scale, ResizeEdge,
 };
 
 #[derive(Debug)]
@@ -73,6 +74,11 @@ pub struct Mapped {
     ///
     /// Certain Wayland requests require a configure in response, like un/fullscreen.
     needs_configure: bool,
+
+    /// Last output scale and transform the layout gave this window, before `scale-factor`.
+    ///
+    /// Kept so that a changed `scale-factor` rule can resend the preferred scale.
+    output_scale_transform: Cell<Option<(output::Scale, Transform)>>,
 
     /// Whether this window needs a frame callback.
     ///
@@ -283,6 +289,7 @@ impl Mapped {
             rules,
             need_to_recompute_rules: false,
             needs_configure: false,
+            output_scale_transform: Cell::new(None),
             needs_frame_callback: false,
             offscreen_data: RefCell::new(None),
             is_urgent: false,
@@ -316,6 +323,143 @@ impl Mapped {
         rv
     }
 
+    /// Client UI scale relative to the output scale (window rule `scale-factor`).
+    ///
+    /// Snapped to the fractional-scale grid of the window's output, see [`snap_ui_scale`].
+    pub fn ui_scale(&self) -> f64 {
+        let f = self.rules.scale_factor.unwrap_or(1.);
+        if f == 1. {
+            return 1.;
+        }
+        match self.output_scale_transform.get() {
+            Some((scale, _)) => snap_ui_scale(scale.fractional_scale(), f),
+            None => f,
+        }
+    }
+
+    fn to_client_size(&self, s: Size<i32, Logical>) -> Size<i32, Logical> {
+        let f = self.ui_scale();
+        if f == 1. {
+            return s;
+        }
+        Size::from((
+            (s.w as f64 / f).round() as i32,
+            (s.h as f64 / f).round() as i32,
+        ))
+    }
+
+    fn to_comp_size(&self, s: Size<i32, Logical>) -> Size<i32, Logical> {
+        let f = self.ui_scale();
+        if f == 1. {
+            return s;
+        }
+        Size::from((
+            (s.w as f64 * f).round() as i32,
+            (s.h as f64 * f).round() as i32,
+        ))
+    }
+
+    /// Window geometry offset within the client surface, in compositor units.
+    pub fn geometry_loc(&self) -> Point<f64, Logical> {
+        self.window.geometry().loc.to_f64().upscale(self.ui_scale())
+    }
+
+    /// Size the client is expected to have once pending configures apply, in client units.
+    fn expected_client_size(&self) -> Option<Size<i32, Logical>> {
+        // We can only use current size if it's not maximized or fullscreen.
+        let current_size = (self.sizing_mode().is_normal()).then(|| self.window.geometry().size);
+
+        // Check if we should be using the current window size.
+        //
+        // This branch can be useful (give different result than the logic below) in this
+        // example case:
+        //
+        // 1. We request_size_once a size change.
+        // 2. We send a second configure requesting a state change.
+        // 3. The window acks and commits-to the first configure but not the second, with a
+        //    different size.
+        //
+        // In this case self.request_size_once will already flip to UseWindowSize and this
+        // branch will return the window's own new size, but the logic below would
+        // see an uncommitted size change and return our size.
+        if let Some(RequestSizeOnce::UseWindowSize) = self.request_size_once {
+            return current_size;
+        }
+
+        let pending = with_states(self.toplevel().wl_surface(), |states| {
+            let role = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .unwrap()
+                .lock()
+                .unwrap();
+
+            // If we have a server-pending size change that we haven't sent yet, use that size.
+            let server_pending = role.server_pending.as_ref()?;
+
+            let current_server = role.current_server_state();
+            if server_pending.size != current_server.size {
+                return Some((
+                    server_pending.size.unwrap_or_default(),
+                    server_pending
+                        .states
+                        .contains(xdg_toplevel::State::Fullscreen),
+                    server_pending
+                        .states
+                        .contains(xdg_toplevel::State::Maximized),
+                ));
+            }
+
+            None
+        })
+        .or_else(|| {
+            with_toplevel_last_uncommitted_configure(self.toplevel(), |configure| {
+                // If we have a sent-but-not-committed-to size, use that.
+                let ToplevelConfigure { state, .. } = configure?;
+
+                Some((
+                    state.size.unwrap_or_default(),
+                    state.states.contains(xdg_toplevel::State::Fullscreen),
+                    state.states.contains(xdg_toplevel::State::Maximized),
+                ))
+            })
+        });
+
+        if let Some((mut size, fullscreen, maximized)) = pending {
+            // If the pending change is maximized or fullscreen, we can't use that size.
+            //
+            // Pending windowed fullscreen is good (means not real fullscreen), unless it's also
+            // pending maximized (means maximized windowed fullscreen, so maximized size, bad).
+            if maximized
+                || (fullscreen
+                    && (!self.is_pending_windowed_fullscreen || self.is_pending_maximized))
+            {
+                return None;
+            }
+
+            // If some component of the pending size is zero, substitute it with the current
+            // window size. But only if the current size is not fullscreen.
+            if size.w == 0 {
+                size.w = current_size?.w;
+            }
+            if size.h == 0 {
+                size.h = current_size?.h;
+            }
+
+            Some(size)
+        } else {
+            // No pending size, return the current size if it's non-fullscreen.
+            current_size
+        }
+    }
+
+    /// Bounding box with popups relative to the surface origin, in compositor units.
+    pub fn bbox_with_popups(&self) -> Rectangle<f64, Logical> {
+        let f = self.ui_scale();
+        let bbox = self.window.bbox_with_popups().to_f64();
+        Rectangle::new(bbox.loc.upscale(f), bbox.size.upscale(f))
+    }
+
     pub fn toplevel(&self) -> &ToplevelSurface {
         self.window.toplevel().expect("no X11 support")
     }
@@ -335,8 +479,48 @@ impl Mapped {
             self.ignore_opacity_window_rule = false;
         }
 
+        let old_ui_scale = self.ui_scale();
         self.rules = new_rules;
+        let new_ui_scale = self.ui_scale();
+        if old_ui_scale != new_ui_scale {
+            self.on_ui_scale_changed(old_ui_scale, new_ui_scale);
+        }
+
         true
+    }
+
+    /// Resends the preferred scale and keeps the window's on-screen size when `scale-factor`
+    /// changes. The layout may request a different size afterwards, which then wins.
+    fn on_ui_scale_changed(&mut self, old: f64, new: f64) {
+        if let Some((scale, transform)) = self.output_scale_transform.get() {
+            LayoutElement::set_preferred_scale_transform(self, scale, transform);
+        }
+
+        self.rescale_pending_size(old / new);
+        self.needs_configure = true;
+    }
+
+    /// Multiplies the pending configure size and bounds, which are in client units, by `ratio`.
+    ///
+    /// A differing pending size makes the next `send_pending_configure()` send it.
+    fn rescale_pending_size(&self, ratio: f64) {
+        let rescale = |size: &mut Size<i32, Logical>| {
+            // Zero means the client picks that dimension.
+            if size.w != 0 {
+                size.w = (f64::from(size.w) * ratio).round() as i32;
+            }
+            if size.h != 0 {
+                size.h = (f64::from(size.h) * ratio).round() as i32;
+            }
+        };
+        self.toplevel().with_pending_state(|state| {
+            if let Some(size) = &mut state.size {
+                rescale(size);
+            }
+            if let Some(bounds) = &mut state.bounds {
+                rescale(bounds);
+            }
+        });
     }
 
     pub fn recompute_window_rules_if_needed(
@@ -428,6 +612,16 @@ impl Mapped {
         let surface = self.toplevel().wl_surface();
         render_snapshot_from_surface_tree(renderer, surface, buf_pos, &mut contents);
 
+        // Snapshot contents are in client units; bring them to compositor units like
+        // render_normal() does, so open/close/resize animations match the live window.
+        let f = self.ui_scale();
+        if f != 1. {
+            for baked in &mut contents {
+                baked.location = baked.location.upscale(f);
+                baked.dst = baked.dst.map(|dst| dst.upscale(f));
+            }
+        }
+
         RenderSnapshot {
             contents,
             contents_with_blocked_out_bg: None,
@@ -501,7 +695,7 @@ impl Mapped {
         scale: Scale<f64>,
         push: &mut dyn FnMut(WindowCastRenderElements<R>),
     ) {
-        let bbox = self.window.bbox_with_popups().to_physical_precise_up(scale);
+        let bbox = self.bbox_with_popups().to_physical_precise_up(scale);
 
         let has_border_shader = BorderRenderElement::has_shader(renderer);
         let radius = self.geometry_corner_radius();
@@ -511,7 +705,7 @@ impl Mapped {
             .to_physical_precise_round(scale)
             .to_logical(scale);
         let radius = radius.fit_to(window_size.w as f32, window_size.h as f32);
-        let location = self.window.geometry().loc.to_f64() - bbox.loc.to_logical(scale);
+        let location = self.geometry_loc() - bbox.loc.to_logical(scale);
 
         let use_border = |elem| {
             if let LayoutElementRenderElement::SolidColor(elem) = &elem {
@@ -631,15 +825,18 @@ impl LayoutElement for Mapped {
     }
 
     fn size(&self) -> Size<i32, Logical> {
-        self.window.geometry().size
+        self.to_comp_size(self.window.geometry().size)
     }
 
     fn buf_loc(&self) -> Point<i32, Logical> {
-        Point::from((0, 0)) - self.window.geometry().loc
+        (Point::from((0, 0)) - self.window.geometry().loc)
+            .to_f64()
+            .upscale(self.ui_scale())
+            .to_i32_round()
     }
 
     fn is_in_input_region(&self, point: Point<f64, Logical>) -> bool {
-        let surface_local = point + self.window.geometry().loc.to_f64();
+        let surface_local = point.downscale(self.ui_scale()) + self.window.geometry().loc.to_f64();
         self.window.is_in_input_region(&surface_local)
     }
 
@@ -653,18 +850,26 @@ impl LayoutElement for Mapped {
     ) {
         if ctx.target.should_block_out(self.rules.block_out_from) {
             let mut buffer = self.block_out_buffer.borrow_mut();
-            buffer.resize(self.window.geometry().size.to_f64());
+            buffer.resize(self.size().to_f64());
             let elem =
                 SolidColorRenderElement::from_buffer(&buffer, location, alpha, Kind::Unspecified);
             push(elem.into());
         } else {
-            let buf_pos = location - self.window.geometry().loc.to_f64();
+            let f = self.ui_scale();
+            let buf_pos = location - self.window.geometry().loc.to_f64().upscale(f);
             let surface = self.toplevel().wl_surface();
-            let mut push = |elem: WaylandSurfaceRenderElement<R>| push(elem.into());
+            let origin = buf_pos.to_physical_precise_round(scale);
+            let mut push = |elem: WaylandSurfaceRenderElement<R>| {
+                if f == 1. {
+                    push(elem.into())
+                } else {
+                    push(UiScaledSurfaceRenderElement::from_surface(elem, origin, scale, f).into())
+                }
+            };
             push_elements_from_surface_tree(
                 ctx.renderer,
                 surface,
-                buf_pos.to_physical_precise_round(scale),
+                origin,
                 scale,
                 alpha,
                 Kind::ScanoutCandidate,
@@ -697,19 +902,33 @@ impl LayoutElement for Mapped {
 
             let surface = popup.wl_surface();
             let popup_geo = popup.geometry();
-            let surface_loc = location + (offset - popup.geometry().loc).to_f64();
+            let f = self.ui_scale();
+            let surface_loc = location + (offset - popup.geometry().loc).to_f64().upscale(f);
+            let origin = surface_loc.to_physical_precise_round(scale);
 
             push_elements_from_surface_tree(
                 ctx.renderer,
                 surface,
-                surface_loc.to_physical_precise_round(scale),
+                origin,
                 scale,
                 alpha,
                 Kind::ScanoutCandidate,
-                &mut |elem| push(elem.into()),
+                &mut |elem| {
+                    if f == 1. {
+                        push(elem.into())
+                    } else {
+                        push(
+                            UiScaledSurfaceRenderElement::from_surface(elem, origin, scale, f)
+                                .into(),
+                        )
+                    }
+                },
             );
 
-            let geometry = Rectangle::new(location + offset.to_f64(), popup_geo.size.to_f64());
+            let geometry = Rectangle::new(
+                location + offset.to_f64().upscale(f),
+                popup_geo.size.to_f64().upscale(f),
+            );
             let surface_off = popup_geo.loc.upscale(-1).to_f64();
             let surface_anim_scale = Scale::from(1.);
             let mut effect = popup_rules.background_effect;
@@ -774,6 +993,8 @@ impl LayoutElement for Mapped {
         animate: bool,
         transaction: Option<Transaction>,
     ) {
+        let size = self.to_client_size(size);
+
         // Going into real fullscreen resets windowed fullscreen.
         if mode == SizingMode::Fullscreen {
             self.is_pending_windowed_fullscreen = false;
@@ -826,6 +1047,7 @@ impl LayoutElement for Mapped {
     }
 
     fn request_size_once(&mut self, size: Size<i32, Logical>, animate: bool) {
+        let size = self.to_client_size(size);
         // Assume that when calling this function, the window is going floating, so it can no
         // longer participate in any transactions with other windows.
         self.transaction_for_next_configure = None;
@@ -903,7 +1125,7 @@ impl LayoutElement for Mapped {
             guard.current().min_size
         });
 
-        self.rules.apply_min_size(min_size)
+        self.rules.apply_min_size(self.to_comp_size(min_size))
     }
 
     fn max_size(&self) -> Size<i32, Logical> {
@@ -912,7 +1134,7 @@ impl LayoutElement for Mapped {
             guard.current().max_size
         });
 
-        self.rules.apply_max_size(max_size)
+        self.rules.apply_max_size(self.to_comp_size(max_size))
     }
 
     fn is_wl_surface(&self, wl_surface: &WlSurface) -> bool {
@@ -920,6 +1142,23 @@ impl LayoutElement for Mapped {
     }
 
     fn set_preferred_scale_transform(&self, scale: output::Scale, transform: Transform) {
+        // The snapped scale-factor depends on the output scale, so moving to an output with a
+        // different scale changes it slightly. Keep the on-screen size by rescaling the pending
+        // client size; the first call only records the scale.
+        let old_ui_scale = self
+            .output_scale_transform
+            .get()
+            .is_some()
+            .then(|| self.ui_scale());
+        self.output_scale_transform.set(Some((scale, transform)));
+        let ui_scale = self.ui_scale();
+        if let Some(old_ui_scale) = old_ui_scale {
+            if old_ui_scale != ui_scale {
+                self.rescale_pending_size(old_ui_scale / ui_scale);
+            }
+        }
+
+        let scale = with_ui_scale(scale, ui_scale);
         self.window.with_surfaces(|surface, data| {
             send_scale_transform(surface, data, scale, transform);
         });
@@ -1002,6 +1241,7 @@ impl LayoutElement for Mapped {
     }
 
     fn set_bounds(&self, bounds: Size<i32, Logical>) {
+        let bounds = self.to_client_size(bounds);
         self.toplevel().with_pending_state(|state| {
             state.bounds = Some(bounds);
         });
@@ -1219,95 +1459,13 @@ impl LayoutElement for Mapped {
     }
 
     fn requested_size(&self) -> Option<Size<i32, Logical>> {
-        self.toplevel().with_pending_state(|state| state.size)
+        self.toplevel()
+            .with_pending_state(|state| state.size)
+            .map(|s| self.to_comp_size(s))
     }
 
     fn expected_size(&self) -> Option<Size<i32, Logical>> {
-        // We can only use current size if it's not maximized or fullscreen.
-        let current_size = (self.sizing_mode().is_normal()).then(|| self.window.geometry().size);
-
-        // Check if we should be using the current window size.
-        //
-        // This branch can be useful (give different result than the logic below) in this example
-        // case:
-        //
-        // 1. We request_size_once a size change.
-        // 2. We send a second configure requesting a state change.
-        // 3. The window acks and commits-to the first configure but not the second, with a
-        //    different size.
-        //
-        // In this case self.request_size_once will already flip to UseWindowSize and this branch
-        // will return the window's own new size, but the logic below would see an uncommitted size
-        // change and return our size.
-        if let Some(RequestSizeOnce::UseWindowSize) = self.request_size_once {
-            return current_size;
-        }
-
-        let pending = with_states(self.toplevel().wl_surface(), |states| {
-            let role = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap();
-
-            // If we have a server-pending size change that we haven't sent yet, use that size.
-            let server_pending = role.server_pending.as_ref()?;
-
-            let current_server = role.current_server_state();
-            if server_pending.size != current_server.size {
-                return Some((
-                    server_pending.size.unwrap_or_default(),
-                    server_pending
-                        .states
-                        .contains(xdg_toplevel::State::Fullscreen),
-                    server_pending
-                        .states
-                        .contains(xdg_toplevel::State::Maximized),
-                ));
-            }
-
-            None
-        })
-        .or_else(|| {
-            with_toplevel_last_uncommitted_configure(self.toplevel(), |configure| {
-                // If we have a sent-but-not-committed-to size, use that.
-                let ToplevelConfigure { state, .. } = configure?;
-
-                Some((
-                    state.size.unwrap_or_default(),
-                    state.states.contains(xdg_toplevel::State::Fullscreen),
-                    state.states.contains(xdg_toplevel::State::Maximized),
-                ))
-            })
-        });
-
-        if let Some((mut size, fullscreen, maximized)) = pending {
-            // If the pending change is maximized or fullscreen, we can't use that size.
-            //
-            // Pending windowed fullscreen is good (means not real fullscreen), unless it's also
-            // pending maximized (means maximized windowed fullscreen, so maximized size, bad).
-            if maximized
-                || (fullscreen
-                    && (!self.is_pending_windowed_fullscreen || self.is_pending_maximized))
-            {
-                return None;
-            }
-
-            // If some component of the pending size is zero, substitute it with the current window
-            // size. But only if the current size is not fullscreen.
-            if size.w == 0 {
-                size.w = current_size?.w;
-            }
-            if size.h == 0 {
-                size.h = current_size?.h;
-            }
-
-            Some(size)
-        } else {
-            // No pending size, return the current size if it's non-fullscreen.
-            current_size
-        }
+        self.expected_client_size().map(|s| self.to_comp_size(s))
     }
 
     fn is_windowed_fullscreen(&self) -> bool {

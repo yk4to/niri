@@ -131,6 +131,7 @@ use crate::handlers::{configure_lock_surface, XDG_ACTIVATION_TOKEN_TIMEOUT};
 use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
+use crate::input::ui_scale_click_grab::TouchUiScale;
 use crate::input::{
     apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_mouse_binds,
     mods_with_wheel_binds, TabletData,
@@ -158,6 +159,7 @@ use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
+use crate::render_helpers::ui_scaled_surface::UiScaledSurfaceRenderElement;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
     encompassing_geo, render_to_dmabuf, render_to_encompassing_texture, render_to_shm,
@@ -179,7 +181,7 @@ use crate::utils::xwayland::satellite::Satellite;
 use crate::utils::{
     center, center_f64, expand_home, get_monotonic_time, ipc_transform_to_smithay, is_mapped,
     logical_output, make_screenshot_path, output_matches_name, output_size, panel_orientation,
-    send_scale_transform, write_png_rgba8, xwayland,
+    send_scale_transform, with_ui_scale, write_png_rgba8, xwayland,
 };
 use crate::window::mapped::MappedId;
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
@@ -355,6 +357,8 @@ pub struct Niri {
     /// taking grabs into account is expected, because we pass the information to pointer.motion()
     /// which passes it down through grabs, which decide what to do with it as they see fit.
     pub pointer_contents: PointContents,
+    /// Touch location conversion while touching a window with a `scale-factor` rule.
+    pub touch_ui_scale: Option<TouchUiScale>,
     pub pointer_visibility: PointerVisibility,
     pub pointer_inactivity_timer: Option<RegistrationToken>,
     /// Whether the pointer inactivity timer got reset this event loop iteration.
@@ -442,6 +446,8 @@ impl PointerVisibility {
 pub struct DndIcon {
     pub surface: WlSurface,
     pub offset: Point<i32, Logical>,
+    /// `scale-factor` of the window the drag started from, so the icon matches its contents.
+    pub ui_scale: f64,
 }
 
 pub struct OutputState {
@@ -2574,6 +2580,7 @@ impl Niri {
             cursor_shape_manager_state,
             dnd_icon: None,
             pointer_contents: PointContents::default(),
+            touch_ui_scale: None,
             pointer_visibility: PointerVisibility::Visible,
             pointer_inactivity_timer: None,
             pointer_inactivity_timer_got_reset: false,
@@ -3370,15 +3377,21 @@ impl Niri {
 
         let mapped_hit_data = |(mapped, hit): (&Mapped, HitType)| {
             let window = &mapped.window;
+            let f = mapped.ui_scale();
             let surface_and_pos = if let HitType::Input { win_pos } = hit {
                 let win_pos_within_output = win_pos;
                 window
                     .surface_under(
-                        pos_within_output - win_pos_within_output,
+                        (pos_within_output - win_pos_within_output).downscale(f),
                         WindowSurfaceType::ALL,
                     )
                     .map(|(s, pos_within_window)| {
-                        (s, pos_within_window.to_f64() + win_pos_within_output)
+                        // Pick a focus origin so that (pointer - origin) is in client units.
+                        let origin = pos_within_window.to_f64().upscale(f) + win_pos_within_output;
+                        (
+                            s,
+                            pos_within_output - (pos_within_output - origin).downscale(f),
+                        )
                     })
             } else {
                 None
@@ -3627,6 +3640,18 @@ impl Niri {
             .find(|output| output_matches_name(output, target))
     }
 
+    /// `scale-factor` rule of the window whose root surface is `root`, or 1 if none.
+    pub fn ui_scale_for_root(&self, root: &WlSurface) -> f64 {
+        self.layout
+            .find_window_and_output(root)
+            .map_or(1., |(mapped, _)| mapped.ui_scale())
+    }
+
+    /// `scale-factor` rule of the window that `surface` belongs to, or 1 if none.
+    pub fn ui_scale_for_surface(&self, surface: &WlSurface) -> f64 {
+        self.ui_scale_for_root(&self.find_root_shell_surface(surface))
+    }
+
     pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
         // Check the main layout.
         let win_out = self.layout.find_window_and_output(root);
@@ -3750,8 +3775,10 @@ impl Niri {
         }
 
         if let Some(dnd_icon) = self.dnd_icon.as_ref() {
-            let pointer_pos =
-                (pointer_pos + dnd_icon.offset.to_f64()).to_physical_precise_round(output_scale);
+            // The icon comes in its client's units, like the window it was dragged from.
+            let ui_scale = dnd_icon.ui_scale;
+            let pointer_pos = (pointer_pos + dnd_icon.offset.to_f64().upscale(ui_scale))
+                .to_physical_precise_round(output_scale);
             push_elements_from_surface_tree(
                 renderer,
                 &dnd_icon.surface,
@@ -3759,7 +3786,19 @@ impl Niri {
                 output_scale,
                 1.,
                 Kind::ScanoutCandidate,
-                &mut |elem| push(elem.into()),
+                &mut |elem| {
+                    if ui_scale == 1. {
+                        push(elem.into());
+                    } else {
+                        let elem = UiScaledSurfaceRenderElement::from_surface(
+                            elem,
+                            pointer_pos,
+                            output_scale,
+                            ui_scale,
+                        );
+                        push(elem.into());
+                    }
+                },
             );
         }
     }
@@ -3908,7 +3947,10 @@ impl Niri {
                         send_scale_transform(
                             surface,
                             data,
-                            output::Scale::Fractional(dnd_scale),
+                            with_ui_scale(
+                                output::Scale::Fractional(dnd_scale),
+                                self.dnd_icon.as_ref().map_or(1., |icon| icon.ui_scale),
+                            ),
                             dnd_transform,
                         );
                     });
@@ -3962,7 +4004,10 @@ impl Niri {
                     send_scale_transform(
                         surface,
                         data,
-                        output::Scale::Fractional(dnd_scale),
+                        with_ui_scale(
+                            output::Scale::Fractional(dnd_scale),
+                            self.dnd_icon.as_ref().map_or(1., |icon| icon.ui_scale),
+                        ),
                         dnd_transform,
                     );
                 });
@@ -5614,7 +5659,7 @@ impl Niri {
         };
         mapped.render(
             ctx,
-            mapped.window.geometry().loc.to_f64(),
+            mapped.geometry_loc(),
             scale,
             alpha,
             XrayPos::default(),
@@ -6495,6 +6540,7 @@ fn scale_relocate_crop<E: Element>(
 niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        WaylandUiScaled = UiScaledSurfaceRenderElement<R>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
     }
 }

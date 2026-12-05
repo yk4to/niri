@@ -49,6 +49,7 @@ pub mod snapshot;
 pub mod solid_color;
 pub mod surface;
 pub mod texture;
+pub mod ui_scaled_surface;
 pub mod xray;
 
 /// A rendering context.
@@ -99,7 +100,7 @@ pub struct BakedBuffer<B> {
     pub buffer: B,
     pub location: Point<f64, Logical>,
     pub src: Option<Rectangle<f64, Logical>>,
-    pub dst: Option<Size<i32, Logical>>,
+    pub dst: Option<Size<f64, Logical>>,
 }
 
 pub trait ToRenderElement {
@@ -141,7 +142,7 @@ impl ToRenderElement for BakedBuffer<TextureBuffer<GlesTexture>> {
             location + self.location,
             alpha,
             self.src,
-            self.dst.map(|dst| dst.to_f64()),
+            self.dst,
             kind,
         );
         PrimaryGpuTextureRenderElement(elem)

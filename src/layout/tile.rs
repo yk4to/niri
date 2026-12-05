@@ -1191,6 +1191,27 @@ impl<W: LayoutElement> Tile<W> {
                     // Otherwise, render it normally.
                     LayoutElementRenderElement::Wayland(elem).into()
                 }
+                LayoutElementRenderElement::WaylandRescaled(elem) => {
+                    // Same as above, for windows with a `scale-factor` rule.
+                    if clip_to_geometry {
+                        if let Some(shader) = clip_shader.clone() {
+                            if ClippedSurfaceRenderElement::will_clip_ui_scaled(
+                                &elem, scale, geo, radius,
+                            ) {
+                                return ClippedSurfaceRenderElement::new_ui_scaled(
+                                    elem,
+                                    scale,
+                                    geo,
+                                    shader.clone(),
+                                    radius,
+                                )
+                                .into();
+                            }
+                        }
+                    }
+
+                    LayoutElementRenderElement::WaylandRescaled(elem).into()
+                }
                 LayoutElementRenderElement::SolidColor(elem) => {
                     // In this branch we're rendering a blocked-out window with a solid
                     // color. We need to render it with a rounded corner shader even if

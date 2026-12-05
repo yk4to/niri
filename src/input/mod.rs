@@ -45,6 +45,7 @@ use self::pick_color_grab::PickColorGrab;
 use self::pick_window_grab::PickWindowGrab;
 use self::resize_grab::ResizeGrab;
 use self::spatial_movement_grab::SpatialMovementGrab;
+use self::ui_scale_click_grab::{TouchUiScale, UiScaleClickGrab};
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_a11y::KbMonBlock;
 use crate::layout::scrolling::ScrollDirection;
@@ -66,6 +67,7 @@ pub mod spatial_movement_grab;
 pub mod swipe_tracker;
 pub mod touch_overview_grab;
 pub mod touch_resize_grab;
+pub mod ui_scale_click_grab;
 
 use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
 
@@ -2385,6 +2387,25 @@ impl State {
         }
     }
 
+    /// Relative motion in the units of the client that owns `surface`.
+    ///
+    /// relative-pointer deltas are in surface-local units, which differ from compositor units
+    /// for windows with a `scale-factor` rule.
+    fn relative_motion_event(
+        &self,
+        surface: Option<&WlSurface>,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        utime: u64,
+    ) -> RelativeMotionEvent {
+        let ui_scale = surface.map_or(1., |surface| self.niri.ui_scale_for_surface(surface));
+        RelativeMotionEvent {
+            delta: delta.downscale(ui_scale),
+            delta_unaccel: delta_unaccel.downscale(ui_scale),
+            utime,
+        }
+    }
+
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
         // Any of the early returns here mean that the pointer is not inside the hot corner.
@@ -2444,15 +2465,13 @@ impl State {
 
             // If the pointer is locked, only send relative motion.
             if pointer_locked {
-                pointer.relative_motion(
-                    self,
-                    Some(under.clone()),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
-                    },
+                let relative = self.relative_motion_event(
+                    Some(&under.0),
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
                 );
+                pointer.relative_motion(self, Some(under.clone()), &relative);
 
                 pointer.frame(self);
 
@@ -2554,22 +2573,26 @@ impl State {
 
             // Prevent the pointer from leaving the confine region, if any.
             if let Some(region) = region {
-                let new_pos_within_surface = new_pos - focus_surface.1;
+                // Use the offset computed for new_pos: with a `scale-factor` window rule, the
+                // offset depends on the pointer position.
+                let surface_loc = under
+                    .surface
+                    .as_ref()
+                    .map_or(focus_surface.1, |(_, loc)| *loc);
+                let new_pos_within_surface = new_pos - surface_loc;
                 if !region.contains(new_pos_within_surface.to_i32_round()) {
                     prevent = true;
                 }
             }
 
             if prevent {
-                pointer.relative_motion(
-                    self,
-                    Some(focus_surface),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        utime: event.time(),
-                    },
+                let relative = self.relative_motion_event(
+                    Some(&focus_surface.0),
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
                 );
+                pointer.relative_motion(self, Some(focus_surface), &relative);
 
                 pointer.frame(self);
 
@@ -2591,15 +2614,13 @@ impl State {
             },
         );
 
-        pointer.relative_motion(
-            self,
-            under.surface,
-            &RelativeMotionEvent {
-                delta: event.delta(),
-                delta_unaccel: event.delta_unaccel(),
-                utime: event.time(),
-            },
+        let relative = self.relative_motion_event(
+            under.surface.as_ref().map(|(surface, _)| surface),
+            event.delta(),
+            event.delta_unaccel(),
+            event.time(),
         );
+        pointer.relative_motion(self, under.surface, &relative);
 
         pointer.frame(self);
 
@@ -3040,6 +3061,30 @@ impl State {
                 } else {
                     self.niri.queue_redraw_all();
                 }
+            }
+        }
+
+        // Smithay would start its own click grab here; windows with a `scale-factor` rule need
+        // one that keeps converting coordinates while the button is held.
+        if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
+            let focus = self
+                .niri
+                .pointer_contents
+                .surface
+                .clone()
+                .filter(|(surface, _)| pointer.current_focus().as_ref() == Some(surface));
+            let ui_scale = focus
+                .as_ref()
+                .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
+
+            if ui_scale != 1. {
+                let start_data = PointerGrabStartData {
+                    focus,
+                    button: button_code,
+                    location: pointer.current_location(),
+                };
+                let grab = UiScaleClickGrab::new(start_data, ui_scale);
+                pointer.set_grab(self, grab, serial, Focus::Keep);
             }
         }
 
@@ -4173,12 +4218,28 @@ impl State {
             self.niri.focus_layer_surface_if_on_demand(under.layer);
         };
 
+        // With no grab, smithay starts its default touch grab here, which needs locations
+        // converted for windows with a `scale-factor` rule, see TouchUiScale.
+        if !handle.is_grabbed() {
+            self.niri.touch_ui_scale = under.surface.as_ref().and_then(|(surface, offset)| {
+                let ui_scale = self.niri.ui_scale_for_surface(surface);
+                (ui_scale != 1.).then(|| TouchUiScale::new(pos, *offset, ui_scale))
+            });
+        }
+        let location = match &mut self.niri.touch_ui_scale {
+            Some(touch) => {
+                touch.touch_points += 1;
+                touch.adjust(pos)
+            }
+            None => pos,
+        };
+
         handle.down(
             self,
             under.surface,
             &DownEvent {
                 slot,
-                location: pos,
+                location,
                 serial,
                 time: evt.time_msec(),
             },
@@ -4209,7 +4270,14 @@ impl State {
                 serial,
                 time: evt.time_msec(),
             },
-        )
+        );
+
+        if let Some(touch) = &mut self.niri.touch_ui_scale {
+            touch.touch_points = touch.touch_points.saturating_sub(1);
+            if touch.touch_points == 0 {
+                self.niri.touch_ui_scale = None;
+            }
+        }
     }
     fn on_touch_motion<I: InputBackend>(&mut self, evt: I::TouchMotionEvent) {
         let Some(handle) = self.niri.seat.get_touch() else {
@@ -4237,12 +4305,17 @@ impl State {
         }
 
         let under = self.niri.contents_under(pos);
+        let location = self
+            .niri
+            .touch_ui_scale
+            .as_ref()
+            .map_or(pos, |touch| touch.adjust(pos));
         handle.motion(
             self,
             under.surface,
             &TouchMotionEvent {
                 slot,
-                location: pos,
+                location,
                 time: evt.time_msec(),
             },
         );
@@ -4269,6 +4342,7 @@ impl State {
             return;
         };
         handle.cancel(self);
+        self.niri.touch_ui_scale = None;
     }
 
     fn on_switch_toggle<I: InputBackend>(&mut self, evt: I::SwitchToggleEvent) {

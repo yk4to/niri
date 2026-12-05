@@ -13,11 +13,14 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, T
 use super::damage::ExtraDamage;
 use super::renderer::{AsGlesFrame as _, NiriRenderer};
 use super::shaders::{mat3_uniform, Shaders};
+use super::ui_scaled_surface::{rescale_geometry, UiScaledSurfaceRenderElement};
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
 
 #[derive(Debug)]
 pub struct ClippedSurfaceRenderElement<R: NiriRenderer> {
     inner: WaylandSurfaceRenderElement<R>,
+    /// Origin and scale for surfaces of windows with a `scale-factor` rule.
+    rescale: Option<(Point<i32, Physical>, Scale<f64>)>,
     program: GlesTexProgram,
     corner_radius: CornerRadius,
     geometry: Rectangle<f64, Logical>,
@@ -40,6 +43,7 @@ impl<R: NiriRenderer> ClippedSurfaceRenderElement<R> {
     ) -> Self {
         Self {
             inner: elem,
+            rescale: None,
             program,
             corner_radius,
             geometry,
@@ -47,9 +51,24 @@ impl<R: NiriRenderer> ClippedSurfaceRenderElement<R> {
         }
     }
 
+    /// Clips a surface of a window with a `scale-factor` rule.
+    pub fn new_ui_scaled(
+        elem: UiScaledSurfaceRenderElement<R>,
+        scale: Scale<f64>,
+        geometry: Rectangle<f64, Logical>,
+        program: GlesTexProgram,
+        corner_radius: CornerRadius,
+    ) -> Self {
+        let (inner, origin, rescale) = elem.into_parts();
+        Self {
+            rescale: Some((origin, rescale)),
+            ..Self::new(inner, scale, geometry, program, corner_radius)
+        }
+    }
+
     fn compute_uniforms(&self) -> Vec<Uniform<'static>> {
         let scale = Scale::from(f64::from(self.scale));
-        let elem_geo = self.inner.geometry(scale);
+        let elem_geo = self.geometry(scale);
 
         let elem_geo_loc = Vec2::new(elem_geo.loc.x as f32, elem_geo.loc.y as f32);
         let elem_geo_size = Vec2::new(elem_geo.size.w as f32, elem_geo.size.h as f32);
@@ -109,7 +128,24 @@ impl<R: NiriRenderer> ClippedSurfaceRenderElement<R> {
         geometry: Rectangle<f64, Logical>,
         corner_radius: CornerRadius,
     ) -> bool {
-        let elem_geo = elem.geometry(scale);
+        Self::will_clip_geo(elem.geometry(scale), scale, geometry, corner_radius)
+    }
+
+    pub fn will_clip_ui_scaled(
+        elem: &UiScaledSurfaceRenderElement<R>,
+        scale: Scale<f64>,
+        geometry: Rectangle<f64, Logical>,
+        corner_radius: CornerRadius,
+    ) -> bool {
+        Self::will_clip_geo(elem.geometry(scale), scale, geometry, corner_radius)
+    }
+
+    fn will_clip_geo(
+        elem_geo: Rectangle<i32, Physical>,
+        scale: Scale<f64>,
+        geometry: Rectangle<f64, Logical>,
+        corner_radius: CornerRadius,
+    ) -> bool {
         let geo = geometry.to_physical_precise_round(scale);
 
         if corner_radius == CornerRadius::default() {
@@ -164,7 +200,11 @@ impl<R: NiriRenderer> Element for ClippedSurfaceRenderElement<R> {
     }
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.inner.geometry(scale)
+        let geo = self.inner.geometry(scale);
+        match self.rescale {
+            Some((origin, rescale)) => rescale_geometry(geo, origin, rescale),
+            None => geo,
+        }
     }
 
     fn src(&self) -> Rectangle<f64, Buffer> {
@@ -182,6 +222,13 @@ impl<R: NiriRenderer> Element for ClippedSurfaceRenderElement<R> {
     ) -> DamageSet<i32, Physical> {
         // FIXME: radius changes need to cause damage.
         let damage = self.inner.damage_since(scale, commit);
+        let damage: DamageSet<i32, Physical> = match self.rescale {
+            Some((_, rescale)) => damage
+                .into_iter()
+                .map(|rect| rect.to_f64().upscale(rescale).to_i32_up())
+                .collect(),
+            None => damage,
+        };
 
         // Intersect with geometry, since we're clipping by it.
         let mut geo = self.geometry.to_physical_precise_round(scale);
@@ -194,6 +241,13 @@ impl<R: NiriRenderer> Element for ClippedSurfaceRenderElement<R> {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let regions = self.inner.opaque_regions(scale);
+        let regions: OpaqueRegions<i32, Physical> = match self.rescale {
+            Some((_, rescale)) => regions
+                .into_iter()
+                .map(|rect| rect.to_f64().upscale(rescale).to_i32_round())
+                .collect(),
+            None => regions,
+        };
 
         // Intersect with geometry, since we're clipping by it.
         let mut geo = self.geometry.to_physical_precise_round(scale);
