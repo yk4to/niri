@@ -57,6 +57,7 @@ window-rule {
     variable-refresh-rate true
     default-column-display "tabbed"
     default-floating-position x=100 y=200 relative-to="bottom-left"
+    remember-floating-position true
     scroll-factor 0.75
 
     focus-ring {
@@ -708,6 +709,25 @@ window-rule {
     default-window-height { proportion 0.5; }
     // 80% of the screen wide.
     default-column-width { proportion 0.8; }
+}
+```
+
+#### `remember-floating-position`
+
+Open the window where the last window with the same app ID and title was closed, if it was floating.
+This is for windows that come and go, such as picture-in-picture: move one aside, and the next one opens there.
+
+The position is kept from the nearest corner of the working area, so a window of another size stays in the same corner, and on another output it lands in the same corner too.
+It takes the place of [`default-floating-position`](#default-floating-position), which still applies until a window has been closed.
+Positions are kept in memory only, so they are forgotten when niri restarts.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-floating true
+    default-floating-position x=32 y=32 relative-to="bottom-right"
+    remember-floating-position true
 }
 ```
 

@@ -3,8 +3,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 use niri_config::utils::{Flag, MergeWith as _};
 use niri_config::workspace::WorkspaceName;
 use niri_config::{
-    CenterFocusedColumn, FloatOrInt, OutputName, Struts, TabIndicatorLength, TabIndicatorPosition,
-    WorkspaceReference,
+    CenterFocusedColumn, FloatOrInt, OutputName, RelativeTo, Struts, TabIndicatorLength,
+    TabIndicatorPosition, WorkspaceReference,
 };
 use proptest::prelude::*;
 use proptest_derive::Arbitrary;
@@ -3083,6 +3083,57 @@ fn interactive_resize_to_negative() {
         },
     ];
     check_ops(ops);
+}
+
+#[test]
+fn floating_position_from_nearest_corner_reopens_in_place() {
+    let floating = |id, w, h, default_floating_position| Op::AddWindow {
+        params: TestWindowParams {
+            is_floating: true,
+            bbox: Rectangle::from_size(Size::from((w, h))),
+            rules: Some(ResolvedWindowRules {
+                default_floating_position,
+                ..ResolvedWindowRules::default()
+            }),
+            ..TestWindowParams::new(id)
+        },
+    };
+
+    // Park a 160x90 window 20 px from the right and 30 px from the bottom of 1280x720.
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        floating(1, 160, 90, None),
+        Op::MoveFloatingWindow {
+            id: Some(1),
+            x: PositionChange::SetFixed(1280. - 160. - 20.),
+            y: PositionChange::SetFixed(720. - 90. - 30.),
+            animate: false,
+        },
+    ]);
+    let pos = layout.floating_position_from_nearest_corner(&1).unwrap();
+    assert_eq!(pos.relative_to, RelativeTo::BottomRight);
+    assert_eq!((pos.x.0, pos.y.0), (20., 30.));
+
+    // A window of another size opened at that position stays in the same corner.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::CloseWindow(1), floating(2, 320, 180, Some(pos))],
+    );
+    assert_eq!(layout.floating_position_from_nearest_corner(&2), Some(pos));
+
+    // Near the top-left corner.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::MoveFloatingWindow {
+            id: Some(2),
+            x: PositionChange::SetFixed(10.),
+            y: PositionChange::SetFixed(40.),
+            animate: false,
+        }],
+    );
+    let pos = layout.floating_position_from_nearest_corner(&2).unwrap();
+    assert_eq!(pos.relative_to, RelativeTo::TopLeft);
+    assert_eq!((pos.x.0, pos.y.0), (10., 40.));
 }
 
 #[test]

@@ -52,6 +52,10 @@ pub struct ResolvedWindowRules {
     /// Default floating position for this window.
     pub default_floating_position: Option<FloatingPosition>,
 
+    /// Whether to open this window where the last one with the same app ID and title was
+    /// closed, while floating.
+    pub remember_floating_position: Option<bool>,
+
     /// Output to open this window on.
     pub open_on_output: Option<String>,
 
@@ -227,6 +231,9 @@ impl ResolvedWindowRules {
 
                 if let Some(x) = rule.default_floating_position {
                     resolved.default_floating_position = Some(x);
+                }
+                if let Some(x) = rule.remember_floating_position {
+                    resolved.remember_floating_position = Some(x);
                 }
 
                 if let Some(x) = rule.open_on_output.as_deref() {

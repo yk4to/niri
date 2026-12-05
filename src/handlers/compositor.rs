@@ -92,7 +92,7 @@ impl CompositorHandler for State {
                     let toplevel = window.toplevel().expect("no X11 support");
 
                     let (
-                        rules,
+                        mut rules,
                         width,
                         height,
                         is_full_width,
@@ -149,6 +149,13 @@ impl CompositorHandler for State {
                     // before mapping, so we need to compute open_floating at the last possible
                     // moment, that is here.
                     let is_floating = rules.compute_open_floating(toplevel);
+
+                    // Open where the last window like this one was closed.
+                    if rules.remember_floating_position == Some(true) {
+                        if let Some(pos) = self.niri.remembered_floating_position(toplevel) {
+                            rules.default_floating_position = Some(pos);
+                        }
+                    }
 
                     // Figure out if we should activate the window.
                     let activate = rules.open_focused.map(|focus| {
@@ -294,6 +301,7 @@ impl CompositorHandler for State {
                     self.niri
                         .stop_casts_for_target(CastTarget::Window { id: id.get() });
 
+                    self.niri.remember_floating_position(&window);
                     self.niri.window_mru_ui.remove_window(id);
                     self.niri.layout.remove_window(&window, transaction.clone());
                     self.add_default_dmabuf_pre_commit_hook(surface);

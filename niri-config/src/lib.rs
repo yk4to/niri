@@ -1870,6 +1870,7 @@ mod tests {
                             relative_to: BottomLeft,
                         },
                     ),
+                    remember_floating_position: None,
                     scroll_factor: None,
                     tiled_state: None,
                     background_effect: BackgroundEffectRule {
