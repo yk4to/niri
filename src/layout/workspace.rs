@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use niri_config::utils::MergeWith as _;
 use niri_config::{
-    CenterFocusedColumn, CornerRadius, OutputName, PresetSize, Workspace as WorkspaceConfig,
+    CenterFocusedColumn, CornerRadius, FloatingPosition, OutputName, PresetSize,
+    Workspace as WorkspaceConfig,
 };
 use niri_ipc::{ColumnDisplay, PositionChange, SizeChange, WindowLayout};
 use smithay::backend::renderer::element::Kind;
@@ -1990,6 +1991,13 @@ impl<W: LayoutElement> Workspace<W> {
     #[cfg(test)]
     pub fn scrolling(&self) -> &ScrollingSpace<W> {
         &self.scrolling
+    }
+
+    pub fn floating_position_from_nearest_corner(
+        &self,
+        window: &W::Id,
+    ) -> Option<FloatingPosition> {
+        self.floating.position_from_nearest_corner(window)
     }
 
     #[cfg(test)]

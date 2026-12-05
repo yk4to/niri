@@ -15,8 +15,8 @@ use anyhow::{bail, ensure, Context};
 use calloop::futures::Scheduler;
 use niri_config::debug::PreviewRender;
 use niri_config::{
-    Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
-    WorkspaceReference, Xkb,
+    Config, FloatOrInt, FloatingPosition, Key, Modifiers, OutputName, TrackLayout,
+    WarpMouseToFocusMode, WorkspaceReference, Xkb,
 };
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::input::Keycode;
@@ -395,6 +395,10 @@ pub struct Niri {
 
     pub window_mru_ui: WindowMruUi,
     pub pending_mru_commit: Option<PendingMruCommit>,
+
+    /// Where the last floating windows with `remember-floating-position` were closed, by app ID
+    /// and title.
+    pub remembered_floating_positions: HashMap<(Option<String>, Option<String>), FloatingPosition>,
 
     pub pick_window: Option<async_channel::Sender<Option<MappedId>>>,
     pub pick_color: Option<async_channel::Sender<Option<niri_ipc::PickedColor>>>,
@@ -2609,6 +2613,8 @@ impl Niri {
 
             window_mru_ui,
             pending_mru_commit: None,
+
+            remembered_floating_positions: HashMap::new(),
 
             pick_window: None,
             pick_color: None,
@@ -6573,4 +6579,40 @@ niri_render_elements! {
         // Used for the CPU-rendered panels.
         RelocatedMemoryBuffer = RelocateRenderElement<MemoryRenderBufferRenderElement<R>>,
     }
+}
+
+impl Niri {
+    /// Remembers where a floating window with `remember-floating-position` is, as it closes.
+    pub fn remember_floating_position(&mut self, window: &Window) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        let Some((mapped, _)) = self.layout.find_window_and_output(toplevel.wl_surface()) else {
+            return;
+        };
+        if mapped.rules().remember_floating_position != Some(true) {
+            return;
+        }
+        let Some(pos) = self.layout.floating_position_from_nearest_corner(window) else {
+            return;
+        };
+
+        let key = floating_position_key(toplevel);
+        self.remembered_floating_positions.insert(key, pos);
+    }
+
+    /// Where the last window like this one was closed, if it has `remember-floating-position`.
+    pub fn remembered_floating_position(
+        &self,
+        toplevel: &smithay::wayland::shell::xdg::ToplevelSurface,
+    ) -> Option<FloatingPosition> {
+        let key = floating_position_key(toplevel);
+        self.remembered_floating_positions.get(&key).copied()
+    }
+}
+
+fn floating_position_key(
+    toplevel: &smithay::wayland::shell::xdg::ToplevelSurface,
+) -> (Option<String>, Option<String>) {
+    crate::utils::with_toplevel_role(toplevel, |role| (role.app_id.clone(), role.title.clone()))
 }

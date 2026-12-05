@@ -3,7 +3,7 @@ use std::iter::zip;
 use std::rc::Rc;
 
 use niri_config::utils::MergeWith as _;
-use niri_config::{PresetSize, RelativeTo};
+use niri_config::{FloatOrInt, FloatingPosition, PresetSize, RelativeTo};
 use niri_ipc::{PositionChange, SizeChange, WindowLayout};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Serial, Size};
@@ -1308,6 +1308,40 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let height = resolve(height, self.working_area.size.h);
 
         Size::from((width, height))
+    }
+
+    /// The window's position as a `default-floating-position` from the nearest corner of the
+    /// working area, so that a window of another size placed with it stays in that corner.
+    pub fn position_from_nearest_corner(&self, id: &W::Id) -> Option<FloatingPosition> {
+        let idx = self.idx_of(id)?;
+        let pos = self.data[idx].logical_pos - self.working_area.loc;
+        let size = self.tiles[idx].tile_size();
+        let area = self.working_area.size;
+
+        let right = pos.x + size.w / 2. > area.w / 2.;
+        let bottom = pos.y + size.h / 2. > area.h / 2.;
+        let x = if right {
+            area.w - size.w - pos.x
+        } else {
+            pos.x
+        };
+        let y = if bottom {
+            area.h - size.h - pos.y
+        } else {
+            pos.y
+        };
+        let relative_to = match (right, bottom) {
+            (false, false) => RelativeTo::TopLeft,
+            (true, false) => RelativeTo::TopRight,
+            (false, true) => RelativeTo::BottomLeft,
+            (true, true) => RelativeTo::BottomRight,
+        };
+
+        Some(FloatingPosition {
+            x: FloatOrInt(x),
+            y: FloatOrInt(y),
+            relative_to,
+        })
     }
 
     pub fn stored_or_default_tile_pos(&self, tile: &Tile<W>) -> Option<Point<f64, Logical>> {
