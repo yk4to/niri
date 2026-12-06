@@ -1,8 +1,8 @@
 use niri_ipc::ColumnDisplay;
 
 use crate::appearance::{
-    BackgroundEffect, BackgroundEffectRule, BlockOutFrom, BorderRule, CornerRadius, ShadowRule,
-    TabIndicatorRule,
+    BackgroundEffect, BackgroundEffectRule, BlockOutFrom, BorderRule, CornerExponent, CornerRadius,
+    ShadowRule, TabIndicatorRule,
 };
 use crate::layout::DefaultPresetSize;
 use crate::utils::{MergeWith, RegexEq};
@@ -60,7 +60,7 @@ pub struct WindowRule {
     #[knuffel(child)]
     pub geometry_corner_radius: Option<CornerRadius>,
     #[knuffel(child, unwrap(argument))]
-    pub geometry_corner_radius_exponent: Option<FloatOrInt<1, { i32::MAX }>>,
+    pub geometry_corner_radius_exponent: Option<CornerExponent>,
     #[knuffel(child, unwrap(argument))]
     pub clip_to_geometry: Option<bool>,
     #[knuffel(child, unwrap(argument))]
@@ -91,7 +91,7 @@ pub struct PopupsRule {
     #[knuffel(child)]
     pub geometry_corner_radius: Option<CornerRadius>,
     #[knuffel(child, unwrap(argument))]
-    pub geometry_corner_radius_exponent: Option<FloatOrInt<1, { i32::MAX }>>,
+    pub geometry_corner_radius_exponent: Option<CornerExponent>,
     #[knuffel(child, default)]
     pub background_effect: BackgroundEffectRule,
 }

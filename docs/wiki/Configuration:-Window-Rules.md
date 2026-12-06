@@ -857,6 +857,8 @@ Sets the exponent used for corner rounding, using the superellipse equation `x^n
 - 2 is the default circular rounding.
 - Values greater than 2 produce "squircle" corners.
 - Values closer to 1 produce bevel corners.
+- `"continuous"` produces Apple's continuous corners, as on macOS and iOS.
+  Their curve eases into the edges over about 1.53 times the radius, so a radius of 20 matches a 20pt corner on macOS.
 
 ```kdl
 window-rule {
