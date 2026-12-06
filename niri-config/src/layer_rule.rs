@@ -1,7 +1,8 @@
-use crate::appearance::{BackgroundEffectRule, BlockOutFrom, CornerRadius, ShadowRule};
+use crate::appearance::{
+    BackgroundEffectRule, BlockOutFrom, CornerExponent, CornerRadius, ShadowRule,
+};
 use crate::utils::RegexEq;
 use crate::window_rule::PopupsRule;
-use crate::FloatOrInt;
 
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
 pub struct LayerRule {
@@ -19,7 +20,7 @@ pub struct LayerRule {
     #[knuffel(child)]
     pub geometry_corner_radius: Option<CornerRadius>,
     #[knuffel(child, unwrap(argument))]
-    pub geometry_corner_radius_exponent: Option<FloatOrInt<1, { i32::MAX }>>,
+    pub geometry_corner_radius_exponent: Option<CornerExponent>,
     #[knuffel(child, unwrap(argument))]
     pub place_within_backdrop: Option<bool>,
     #[knuffel(child, unwrap(argument))]

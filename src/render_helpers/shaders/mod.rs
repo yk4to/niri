@@ -15,13 +15,18 @@ const EXPONENT_SHADOW_X_IMPL_PLACEHOLDER: &str = "@EXPONENT_SHADOW_X_IMPL@";
 
 const ROUNDING_ALPHA_IMPL: &str = include_str!("rounding_alpha_superellipse.frag");
 const EXPONENT_SHADOW_X_IMPL: &str = "
-float normalized = (-delta) / max(corner, 0.0001);
-float remaining = max(0.0, 1.0 - pow(normalized, exponent));
-curved = halfSize.x - corner + corner * pow(remaining, 1.0 / exponent);";
+if (exponent < 0.5) {
+    float r = min(corner, min(halfSize.x, halfSize.y) / 1.52866483);
+    curved = halfSize.x - r * niri_continuous_inset(max(halfSize.y - abs(y), 0.0) / max(r, 0.0001));
+} else {
+    float normalized = (-delta) / max(corner, 0.0001);
+    float remaining = max(0.0, 1.0 - pow(normalized, exponent));
+    curved = halfSize.x - corner + corner * pow(remaining, 1.0 / exponent);
+}";
 
 const ROUNDING_ALPHA_IMPL_FALLBACK: &str = "
-float niri_rounding_alpha_impl(vec2 coords, vec2 center, float radius, float corner_exponent) {
-    float dist = distance(coords, center);
+float niri_rounding_alpha_impl(vec2 inset, float radius, float corner_exponent) {
+    float dist = length(max(vec2(radius) - inset, 0.0));
 
     // Manual smoothstep() between radius - half_px and radius + half_px
     // to avoid a division in clamp().
