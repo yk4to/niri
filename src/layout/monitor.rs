@@ -430,6 +430,26 @@ impl<W: LayoutElement> Monitor<W> {
         self.add_workspace_at(self.workspaces.len());
     }
 
+    /// Moves sticky windows on other workspaces to the active one, keeping their positions.
+    ///
+    /// Returns whether any window moved.
+    pub fn gather_sticky_windows(&mut self) -> bool {
+        let active_idx = self.active_workspace_idx;
+        let mut tiles = Vec::new();
+        for (idx, ws) in self.workspaces.iter_mut().enumerate() {
+            if idx != active_idx {
+                tiles.extend(ws.take_sticky_tiles());
+            }
+        }
+
+        if tiles.is_empty() {
+            return false;
+        }
+
+        self.workspaces[active_idx].add_sticky_tiles(tiles);
+        true
+    }
+
     pub fn activate_workspace(&mut self, idx: usize) {
         self.activate_workspace_with_anim_config(idx, None);
     }
@@ -448,6 +468,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         let prev_active_idx = self.active_workspace_idx;
         self.active_workspace_idx = idx;
+        self.gather_sticky_windows();
 
         let config = config.unwrap_or(self.options.animations.workspace_switch.0);
 
@@ -1559,18 +1580,39 @@ impl<W: LayoutElement> Monitor<W> {
             .find_map(|(ws, geo)| geo.contains(pos_within_output).then_some(ws))
     }
 
+    /// Where sticky windows are rendered: fixed on the screen, unless they are rendered with their
+    /// workspace as in the overview.
+    fn sticky_render_geo(&self) -> Option<Rectangle<f64, Logical>> {
+        // Without the overview, the active workspace rests at the origin with the view's size.
+        self.overview_progress
+            .is_none()
+            .then(|| Rectangle::from_size(self.workspace_size(1.)))
+    }
+
     pub fn window_under(&self, pos_within_output: Point<f64, Logical>) -> Option<(&W, HitType)> {
+        // Consistent with render_workspaces(): sticky windows are on top.
+        if let Some(geo) = self.sticky_render_geo() {
+            let pos_within_workspace = pos_within_output - geo.loc;
+            if let Some((win, hit)) = self
+                .workspaces
+                .iter()
+                .find_map(|ws| ws.sticky_window_under(pos_within_workspace))
+            {
+                return Some((win, hit.offset_win_pos(geo.loc)));
+            }
+        }
+
         let (ws, geo) = self.workspace_under(pos_within_output)?;
 
         if self.overview_progress.is_some() {
             let zoom = self.overview_zoom();
             let pos_within_workspace = (pos_within_output - geo.loc).downscale(zoom);
-            let (win, hit) = ws.window_under(pos_within_workspace)?;
+            let (win, hit) = ws.window_under(pos_within_workspace, true)?;
             // During the overview animation, we cannot do input hits because we cannot really
             // represent scaled windows properly.
             Some((win, hit.to_activate()))
         } else {
-            let (win, hit) = ws.window_under(pos_within_output - geo.loc)?;
+            let (win, hit) = ws.window_under(pos_within_output - geo.loc, false)?;
             Some((win, hit.offset_win_pos(geo.loc)))
         }
     }
@@ -1720,32 +1762,42 @@ impl<W: LayoutElement> Monitor<W> {
             )
         };
 
-        for (ws, geo) in self.workspaces_with_render_geo() {
-            // Macro instead of closure because ws and insert hint have different elem types.
-            macro_rules! push {
-                () => {{
-                    &mut |elem| {
-                        let elem = CropRenderElement::from_element(elem, scale, crop_bounds);
-                        if let Some(elem) = elem {
-                            let elem = MonitorInnerRenderElement::from(elem);
-                            push(scale_relocate(geo, elem));
-                        }
+        // Macro instead of closure because ws and insert hint have different elem types.
+        macro_rules! push {
+            ($geo:expr) => {{
+                &mut |elem| {
+                    let elem = CropRenderElement::from_element(elem, scale, crop_bounds);
+                    if let Some(elem) = elem {
+                        let elem = MonitorInnerRenderElement::from(elem);
+                        push(scale_relocate($geo, elem));
                     }
-                }};
-            }
+                }
+            }};
+        }
 
+        // Sticky windows stay in place on top while the workspaces move under them.
+        let sticky_geo = self.sticky_render_geo();
+        if let Some(geo) = sticky_geo {
+            let xray_pos = XrayPos::new(geo.loc, zoom);
+            for ws in &self.workspaces {
+                ws.render_floating(ctx.r(), xray_pos, focus_ring, Some(true), push!(geo));
+            }
+        }
+        let sticky = sticky_geo.map(|_| false);
+
+        for (ws, geo) in self.workspaces_with_render_geo() {
             let xray_pos = XrayPos::new(geo.loc, zoom);
 
-            ws.render_floating(ctx.r(), xray_pos, focus_ring, push!());
+            ws.render_floating(ctx.r(), xray_pos, focus_ring, sticky, push!(geo));
 
             if let Some(loc) = insert_hint_render_loc {
                 if loc.workspace == InsertWorkspace::Existing(ws.id()) {
                     self.insert_hint_element
-                        .render(ctx.renderer, loc.location, push!());
+                        .render(ctx.renderer, loc.location, push!(geo));
                 }
             }
 
-            ws.render_scrolling(ctx.r(), xray_pos, focus_ring, push!());
+            ws.render_scrolling(ctx.r(), xray_pos, focus_ring, push!(geo));
         }
     }
 
@@ -2019,6 +2071,7 @@ impl<W: LayoutElement> Monitor<W> {
             velocity,
             self.options.animations.workspace_switch.0,
         )));
+        self.gather_sticky_windows();
 
         true
     }
@@ -2076,13 +2129,14 @@ impl<W: LayoutElement> Monitor<W> {
             assert!(after_idx < self.workspaces.len());
         }
 
+        // Sticky windows follow the active workspace, also onto the empty ones.
         assert!(
-            !self.workspaces.last().unwrap().has_windows(),
+            !self.workspaces.last().unwrap().has_non_sticky_windows(),
             "monitor must have an empty workspace in the end"
         );
         if self.options.layout.empty_workspace_above_first {
             assert!(
-                !self.workspaces.first().unwrap().has_windows(),
+                !self.workspaces.first().unwrap().has_non_sticky_windows(),
                 "first workspace must be empty when empty_workspace_above_first is set"
             )
         }

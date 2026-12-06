@@ -348,10 +348,12 @@ prop_compose! {
     fn arbitrary_rules()(
         focus_ring in arbitrary_focus_ring(),
         border in arbitrary_border(),
+        sticky in prop::option::of(any::<bool>()),
     ) -> ResolvedWindowRules {
         ResolvedWindowRules {
             focus_ring,
             border,
+            sticky,
             ..ResolvedWindowRules::default()
         }
     }
@@ -3928,4 +3930,101 @@ proptest! {
 
         check_ops_with_options(options, ops);
     }
+}
+
+fn sticky_window_params(id: usize) -> TestWindowParams {
+    TestWindowParams {
+        is_floating: true,
+        rules: Some(ResolvedWindowRules {
+            sticky: Some(true),
+            ..ResolvedWindowRules::default()
+        }),
+        ..TestWindowParams::new(id)
+    }
+}
+
+fn window_pos_on_active_workspace(layout: &Layout<TestWindow>, id: usize) -> Point<f64, Logical> {
+    let MonitorSet::Normal { monitors, .. } = &layout.monitor_set else {
+        unreachable!()
+    };
+    let (_, pos, _) = monitors[0]
+        .active_workspace_ref()
+        .tiles_with_render_positions()
+        .find(|(tile, _, _)| tile.window().0.id == id)
+        .expect("window must be on the active workspace");
+    pos
+}
+
+#[test]
+fn sticky_window_follows_workspace_switches() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::AddWindow {
+            params: sticky_window_params(2),
+        },
+        Op::MoveFloatingWindow {
+            id: Some(2),
+            x: PositionChange::SetFixed(300.),
+            y: PositionChange::SetFixed(200.),
+            animate: false,
+        },
+        Op::CompleteAnimations,
+    ]);
+    let pos = window_pos_on_active_workspace(&layout, 2);
+
+    // Going to the empty workspace at the end takes the sticky window along without making the
+    // workspace count as used, so no new empty workspace appears below it.
+    check_ops_on_layout(
+        &mut layout,
+        [Op::FocusWorkspaceDown, Op::CompleteAnimations],
+    );
+    let MonitorSet::Normal { monitors, .. } = &layout.monitor_set else {
+        unreachable!()
+    };
+    assert_eq!(monitors[0].workspaces.len(), 2);
+    assert_eq!(monitors[0].active_workspace_idx, 1);
+    assert_eq!(window_pos_on_active_workspace(&layout, 2), pos);
+
+    // Going back up leaves no workspace holding only the sticky window behind.
+    check_ops_on_layout(&mut layout, [Op::FocusWorkspaceUp, Op::CompleteAnimations]);
+    let MonitorSet::Normal { monitors, .. } = &layout.monitor_set else {
+        unreachable!()
+    };
+    assert_eq!(monitors[0].workspaces.len(), 2);
+    assert_eq!(monitors[0].active_workspace_idx, 0);
+    assert_eq!(window_pos_on_active_workspace(&layout, 2), pos);
+}
+
+#[test]
+fn sticky_window_stays_under_pointer_during_switch() {
+    let mut layout = check_ops([
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::AddWindow {
+            params: sticky_window_params(2),
+        },
+        Op::CompleteAnimations,
+    ]);
+    let pos = window_pos_on_active_workspace(&layout, 2) + Point::from((1., 1.));
+
+    // Halfway through the switch, the workspaces have moved, but the sticky window has not.
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::FocusWorkspaceDown,
+            Op::AdvanceAnimations { msec_delta: 100 },
+        ],
+    );
+    let MonitorSet::Normal { monitors, .. } = &layout.monitor_set else {
+        unreachable!()
+    };
+    let mon = &monitors[0];
+    assert!(mon.workspace_switch.is_some());
+    let (win, _) = mon.window_under(pos).unwrap();
+    assert_eq!(win.0.id, 2);
 }

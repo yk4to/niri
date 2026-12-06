@@ -52,6 +52,9 @@ pub struct ResolvedWindowRules {
     /// Default floating position for this window.
     pub default_floating_position: Option<FloatingPosition>,
 
+    /// Whether this floating window stays on screen across workspace switches.
+    pub sticky: Option<bool>,
+
     /// Output to open this window on.
     pub open_on_output: Option<String>,
 
@@ -227,6 +230,10 @@ impl ResolvedWindowRules {
 
                 if let Some(x) = rule.default_floating_position {
                     resolved.default_floating_position = Some(x);
+                }
+
+                if let Some(x) = rule.sticky {
+                    resolved.sticky = Some(x);
                 }
 
                 if let Some(x) = rule.open_on_output.as_deref() {

@@ -57,6 +57,7 @@ window-rule {
     variable-refresh-rate true
     default-column-display "tabbed"
     default-floating-position x=100 y=200 relative-to="bottom-left"
+    sticky true
     scroll-factor 0.75
 
     focus-ring {
@@ -708,6 +709,25 @@ window-rule {
     default-window-height { proportion 0.5; }
     // 80% of the screen wide.
     default-column-width { proportion 0.8; }
+}
+```
+
+#### `sticky`
+
+Keep a floating window on screen when switching workspaces on its monitor, like a picture-in-picture video.
+
+The window stays in place while the workspaces slide under it, and it is drawn above the other windows, including a fullscreen one.
+It belongs to the active workspace, so in the overview it shows on that workspace.
+Taking it to the empty workspace at the end does not add another empty workspace below.
+
+This only affects floating windows; a tiled window ignores it.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-floating true
+    sticky true
 }
 ```
 

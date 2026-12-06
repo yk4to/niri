@@ -4892,6 +4892,12 @@ impl<W: LayoutElement> Layout<W> {
                         mon.dnd_scroll_gesture_end();
                     }
 
+                    // Catch sticky windows that opened on another workspace or became sticky
+                    // through a window rule change.
+                    if mon.gather_sticky_windows() && mon.workspace_switch.is_none() {
+                        mon.clean_up_workspaces();
+                    }
+
                     for (ws_idx, ws) in mon.workspaces.iter_mut().enumerate() {
                         let is_focused = is_active && ws_idx == mon.active_workspace_idx;
                         ws.refresh(is_active, is_focused);

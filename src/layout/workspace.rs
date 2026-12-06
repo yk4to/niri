@@ -17,7 +17,7 @@ use smithay::utils::{Logical, Point, Rectangle, Serial, Size, Transform};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
-use super::floating::{FloatingSpace, FloatingSpaceRenderElement};
+use super::floating::{is_sticky, FloatingSpace, FloatingSpaceRenderElement};
 use super::scrolling::{
     Column, ColumnWidth, ScrollDirection, ScrollingSpace, ScrollingSpaceRenderElement,
 };
@@ -1570,6 +1570,30 @@ impl<W: LayoutElement> Workspace<W> {
         self.windows().next().is_some()
     }
 
+    /// Whether the workspace has windows other than sticky ones, which only follow the active
+    /// workspace around.
+    pub fn has_non_sticky_windows(&self) -> bool {
+        !self.scrolling.is_empty() || self.floating.tiles().any(|tile| !is_sticky(tile))
+    }
+
+    /// Removes the sticky windows to move them to another workspace with `add_sticky_tiles()`.
+    pub fn take_sticky_tiles(&mut self) -> Vec<Tile<W>> {
+        let tiles = self.floating.take_sticky_tiles();
+        if !tiles.is_empty() {
+            self.update_focus_floating_tiling_after_removing(true);
+        }
+        tiles
+    }
+
+    /// Adds sticky windows from another workspace of the same output, focusing them only when
+    /// there is nothing else to focus, like other floating windows.
+    pub fn add_sticky_tiles(&mut self, tiles: Vec<Tile<W>>) {
+        self.floating.add_sticky_tiles(tiles);
+        if self.scrolling.is_empty() {
+            self.floating_is_active = FloatingActive::Yes;
+        }
+    }
+
     pub fn has_window(&self, window: &W::Id) -> bool {
         self.windows().any(|win| win.id() == window)
     }
@@ -1639,23 +1663,30 @@ impl<W: LayoutElement> Workspace<W> {
             });
     }
 
+    /// Renders the floating windows, all of them or (with `sticky`) only the sticky or
+    /// non-sticky ones. Sticky windows stay visible above a fullscreen window.
     pub fn render_floating<R: NiriRenderer>(
         &self,
         ctx: RenderCtx<R>,
         xray_pos: XrayPos,
         focus_ring: bool,
+        sticky: Option<bool>,
         push: &mut dyn FnMut(WorkspaceRenderElement<R>),
     ) {
-        if !self.is_floating_visible() {
+        if sticky != Some(true) && !self.is_floating_visible() {
             return;
         }
 
         let view_rect = Rectangle::from_size(self.view_size);
         let floating_focus_ring = focus_ring && self.floating_is_active();
-        self.floating
-            .render(ctx, xray_pos, view_rect, floating_focus_ring, &mut |elem| {
-                push(elem.into())
-            });
+        self.floating.render(
+            ctx,
+            xray_pos,
+            view_rect,
+            floating_focus_ring,
+            sticky,
+            &mut |elem| push(elem.into()),
+        );
     }
 
     pub fn render_shadow<R: NiriRenderer>(
@@ -1753,12 +1784,19 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.start_open_animation(id) || self.floating.start_open_animation(id)
     }
 
-    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
+    /// Finds the window under `pos`. Sticky windows are skipped unless `include_sticky` is set,
+    /// for when they are rendered with the workspace rather than fixed on the screen.
+    pub fn window_under(
+        &self,
+        pos: Point<f64, Logical>,
+        include_sticky: bool,
+    ) -> Option<(&W, HitType)> {
         // This logic is consistent with tiles_with_render_positions().
         if self.is_floating_visible() {
             if let Some(rv) = self
                 .floating
                 .tiles_with_render_positions()
+                .filter(|(tile, _)| include_sticky || !is_sticky(tile))
                 .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
             {
                 return Some(rv);
@@ -1766,6 +1804,10 @@ impl<W: LayoutElement> Workspace<W> {
         }
 
         self.scrolling.window_under(pos)
+    }
+
+    pub fn sticky_window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
+        self.floating.sticky_window_under(pos)
     }
 
     pub fn resize_edges_under(&self, pos: Point<f64, Logical>) -> Option<ResizeEdge> {
