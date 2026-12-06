@@ -1873,6 +1873,7 @@ mod tests {
                         },
                     ),
                     remember_floating_position: None,
+                    sticky: None,
                     scroll_factor: None,
                     tiled_state: None,
                     background_effect: BackgroundEffectRule {
