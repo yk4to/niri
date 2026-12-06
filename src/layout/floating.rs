@@ -13,7 +13,7 @@ use super::scrolling::ColumnWidth;
 use super::tile::{Tile, TileRenderElement, TileRenderSnapshot};
 use super::workspace::{InteractiveResize, ResolvedSize};
 use super::{
-    ConfigureIntent, InteractiveResizeData, LayoutElement, Options, RemovedTile, SizeFrac,
+    ConfigureIntent, HitType, InteractiveResizeData, LayoutElement, Options, RemovedTile, SizeFrac,
 };
 use crate::animation::{Animation, Clock};
 use crate::layout::RenderLayer;
@@ -274,8 +274,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
     ) {
         let active = self.active_window_id.clone();
         for (tile, offset) in self.tiles_with_offsets_mut() {
-            // Skip tiles belonging to a different render layer.
-            if layer.is_normal() == tile.is_moving_between_workspaces() {
+            if render_layer(tile) != layer {
                 continue;
             }
 
@@ -510,6 +509,30 @@ impl<W: LayoutElement> FloatingSpace<W> {
             self.raise_window(descendant_idx, idx);
             idx += 1;
         }
+    }
+
+    /// Removes the sticky tiles, topmost first, keeping their positions for `add_sticky_tiles()`.
+    pub fn take_sticky_tiles(&mut self) -> Vec<Tile<W>> {
+        let ids: Vec<_> = self
+            .tiles
+            .iter()
+            .filter(|tile| is_sticky(tile))
+            .map(|tile| tile.window().id().clone())
+            .collect();
+        ids.iter().map(|id| self.remove_tile(id).tile).collect()
+    }
+
+    /// Adds sticky tiles taken from another workspace on top, without activating them.
+    pub fn add_sticky_tiles(&mut self, tiles: Vec<Tile<W>>) {
+        for tile in tiles.into_iter().rev() {
+            self.add_tile(tile, false);
+        }
+    }
+
+    pub fn sticky_window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
+        self.tiles_with_render_positions()
+            .filter(|(tile, _)| is_sticky(tile))
+            .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
     }
 
     pub fn remove_tile(&mut self, id: &W::Id) -> RemovedTile<W> {
@@ -1089,8 +1112,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         let active = self.active_window_id.clone();
         for (tile, tile_pos) in self.tiles_with_render_positions() {
-            // Skip tiles belonging to a different render layer.
-            if layer.is_normal() == tile.is_moving_between_workspaces() {
+            if render_layer(tile) != layer {
                 continue;
             }
 
@@ -1405,6 +1427,21 @@ impl<W: LayoutElement> FloatingSpace<W> {
             );
         }
     }
+}
+
+fn render_layer<W: LayoutElement>(tile: &Tile<W>) -> RenderLayer {
+    if is_sticky(tile) {
+        RenderLayer::Sticky
+    } else if tile.is_moving_between_workspaces() {
+        RenderLayer::MovingBetweenWorkspaces
+    } else {
+        RenderLayer::Normal
+    }
+}
+
+/// Whether the tile stays on screen across workspace switches.
+pub fn is_sticky<W: LayoutElement>(tile: &Tile<W>) -> bool {
+    tile.window().rules().sticky == Some(true)
 }
 
 fn compute_toplevel_bounds(

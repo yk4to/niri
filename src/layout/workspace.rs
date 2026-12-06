@@ -17,7 +17,7 @@ use smithay::utils::{Logical, Point, Rectangle, Serial, Size, Transform};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
-use super::floating::{FloatingSpace, FloatingSpaceRenderElement};
+use super::floating::{is_sticky, FloatingSpace, FloatingSpaceRenderElement};
 use super::scrolling::{
     Column, ColumnWidth, ScrollDirection, ScrollingSpace, ScrollingSpaceRenderElement,
 };
@@ -377,8 +377,11 @@ impl<W: LayoutElement> Workspace<W> {
     }
 
     pub fn update_render_elements(&mut self, is_active: bool, layer: RenderLayer) {
-        self.scrolling
-            .update_render_elements(is_active && !self.floating_is_active.get(), layer);
+        // The scrolling layout has no sticky windows.
+        if layer != RenderLayer::Sticky {
+            self.scrolling
+                .update_render_elements(is_active && !self.floating_is_active.get(), layer);
+        }
 
         let view_rect = Rectangle::from_size(self.view_size);
         self.floating.update_render_elements(
@@ -1589,6 +1592,36 @@ impl<W: LayoutElement> Workspace<W> {
         self.windows().next().is_some()
     }
 
+    /// Whether the workspace has windows other than sticky ones, which only follow the active
+    /// workspace around.
+    pub fn has_non_sticky_windows(&self) -> bool {
+        !self.scrolling.is_empty() || self.floating.tiles().any(|tile| !is_sticky(tile))
+    }
+
+    pub fn has_sticky_window(&self, window: &W::Id) -> bool {
+        self.floating
+            .tiles()
+            .any(|tile| tile.window().id() == window && is_sticky(tile))
+    }
+
+    /// Removes the sticky windows to move them to another workspace with `add_sticky_tiles()`.
+    pub fn take_sticky_tiles(&mut self) -> Vec<Tile<W>> {
+        let tiles = self.floating.take_sticky_tiles();
+        if !tiles.is_empty() {
+            self.update_focus_floating_tiling_after_removing(true);
+        }
+        tiles
+    }
+
+    /// Adds sticky windows from another workspace of the same output, focusing them only when
+    /// there is nothing else to focus, like other floating windows.
+    pub fn add_sticky_tiles(&mut self, tiles: Vec<Tile<W>>) {
+        self.floating.add_sticky_tiles(tiles);
+        if self.scrolling.is_empty() {
+            self.floating_is_active = FloatingActive::Yes;
+        }
+    }
+
     pub fn has_window(&self, window: &W::Id) -> bool {
         self.windows().any(|win| win.id() == window)
     }
@@ -1608,7 +1641,8 @@ impl<W: LayoutElement> Workspace<W> {
 
         let floating = self.floating.tiles_with_render_positions();
         let visible = self.is_floating_visible();
-        let floating = floating.map(move |(tile, pos)| (tile, pos, visible));
+        // Sticky windows stay visible above a fullscreen window.
+        let floating = floating.map(move |(tile, pos)| (tile, pos, visible || is_sticky(tile)));
 
         floating.chain(scrolling)
     }
@@ -1782,12 +1816,14 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.start_open_animation(id) || self.floating.start_open_animation(id)
     }
 
+    /// Finds the window under `pos`, other than sticky ones.
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
         // This logic is consistent with tiles_with_render_positions().
         if self.is_floating_visible() {
             if let Some(rv) = self
                 .floating
                 .tiles_with_render_positions()
+                .filter(|(tile, _)| !is_sticky(tile))
                 .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
             {
                 return Some(rv);
@@ -1795,6 +1831,10 @@ impl<W: LayoutElement> Workspace<W> {
         }
 
         self.scrolling.window_under(pos)
+    }
+
+    pub fn sticky_window_under(&self, pos: Point<f64, Logical>) -> Option<(&W, HitType)> {
+        self.floating.sticky_window_under(pos)
     }
 
     pub fn resize_edges_under(&self, pos: Point<f64, Logical>) -> Option<ResizeEdge> {

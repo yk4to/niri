@@ -2403,6 +2403,7 @@ mod tests {
                             relative_to: BottomLeft,
                         },
                     ),
+                    sticky: None,
                     scroll_factor: None,
                     pinch_sensitivity: Some(
                         FloatOrInt(
