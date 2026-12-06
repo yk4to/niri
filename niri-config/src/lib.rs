@@ -2321,6 +2321,7 @@ mod tests {
                         Ignore,
                     ),
                     grab_mouse_when_focused: None,
+                    focus_on_click: None,
                     min_width: None,
                     min_height: None,
                     max_width: None,

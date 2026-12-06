@@ -7811,6 +7811,15 @@ impl Niri {
         }
     }
 
+    /// Whether clicking, tapping or hovering (with focus-follows-mouse) the window focuses it,
+    /// which the `focus-on-click` window rule can turn off.
+    pub fn focuses_on_click(&self, window: &Window) -> bool {
+        self.layout
+            .windows()
+            .find(|(_, mapped)| mapped.window == *window)
+            .is_none_or(|(_, mapped)| mapped.rules().focus_on_click != Some(false))
+    }
+
     pub fn handle_focus_follows_mouse(
         &mut self,
         prev_location: Point<f64, Logical>,
@@ -7852,7 +7861,9 @@ impl Niri {
                     return;
                 }
 
-                if !self.layout.should_trigger_focus_follows_mouse_on(window) {
+                if !self.layout.should_trigger_focus_follows_mouse_on(window)
+                    || !self.focuses_on_click(window)
+                {
                     return;
                 }
 
