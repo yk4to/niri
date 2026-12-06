@@ -41,6 +41,9 @@ vec2 erf(vec2 x) {
   return s - s / (x * x);
 }
 
+// Defined with the rounding alpha, and only used when that compiles.
+float niri_continuous_inset(float n);
+
 // Return the blurred mask along the x dimension
 float roundedBoxShadowX(float x, float y, float sigma, float corner, vec2 halfSize, float exponent) {
   float delta = min(halfSize.y - corner - abs(y), 0.0);

@@ -461,7 +461,7 @@ It can be `left`, `right`, `top`, or `bottom`.
 When `gaps-between-tabs` is zero, only the first and the last tabs have rounded corners, otherwise all tabs do.
 
 `corner-radius-exponent` <sup>Since: next release</sup> sets the shape of the rounded corners.
-The default is `2` for normal circular rounding, values greater than `2` make "squircle" corners, and `1` make the corners beveled.
+The default is `2` for normal circular rounding, values greater than `2` make "squircle" corners, `1` make the corners beveled, and `"continuous"` makes Apple's continuous corners.
 
 Tab corner exponents are picked in this order:
 

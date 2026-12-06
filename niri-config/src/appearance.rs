@@ -150,6 +150,48 @@ pub struct CornerRadius {
 
 pub const DEFAULT_CORNER_RADIUS_EXPONENT: f32 = 2.;
 
+/// Shader value of the corner exponent that selects Apple's continuous corners.
+pub const CONTINUOUS_CORNER_EXPONENT: f32 = 0.;
+
+/// Exponent of the superellipse that rounds corners, or `"continuous"` for Apple's
+/// continuous corners, stored as [`CONTINUOUS_CORNER_EXPONENT`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct CornerExponent(pub f64);
+
+impl MergeWith<CornerExponent> for f64 {
+    fn merge_with(&mut self, part: &CornerExponent) {
+        *self = part.0;
+    }
+}
+
+impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for CornerExponent {
+    fn type_check(
+        type_name: &Option<knuffel::span::Spanned<knuffel::ast::TypeName, S>>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) {
+        FloatOrInt::<1, { i32::MAX }>::type_check(type_name, ctx);
+    }
+
+    fn raw_decode(
+        val: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) -> Result<Self, DecodeError<S>> {
+        match &**val {
+            knuffel::ast::Literal::String(s) if &**s == "continuous" => {
+                Ok(Self(f64::from(CONTINUOUS_CORNER_EXPONENT)))
+            }
+            knuffel::ast::Literal::String(_) => {
+                ctx.emit_error(DecodeError::conversion(
+                    val,
+                    "expected a number or \"continuous\"",
+                ));
+                Ok(Self(f64::from(DEFAULT_CORNER_RADIUS_EXPONENT)))
+            }
+            _ => FloatOrInt::<1, { i32::MAX }>::raw_decode(val, ctx).map(|x| Self(x.0)),
+        }
+    }
+}
+
 impl From<CornerRadius> for [f32; 4] {
     fn from(value: CornerRadius) -> Self {
         [
@@ -554,7 +596,7 @@ pub struct TabIndicatorPart {
     #[knuffel(child, unwrap(argument))]
     pub corner_radius: Option<FloatOrInt<0, 65535>>,
     #[knuffel(child, unwrap(argument))]
-    pub corner_radius_exponent: Option<FloatOrInt<1, { i32::MAX }>>,
+    pub corner_radius_exponent: Option<CornerExponent>,
     #[knuffel(child)]
     pub active_color: Option<Color>,
     #[knuffel(child)]
@@ -674,7 +716,7 @@ pub struct ShadowRule {
 #[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
 pub struct TabIndicatorRule {
     #[knuffel(child, unwrap(argument))]
-    pub corner_radius_exponent: Option<FloatOrInt<1, { i32::MAX }>>,
+    pub corner_radius_exponent: Option<CornerExponent>,
     #[knuffel(child)]
     pub active_color: Option<Color>,
     #[knuffel(child)]
@@ -1120,6 +1162,50 @@ mod tests {
 
     use super::*;
     use crate::Config;
+
+    #[test]
+    fn parse_corner_exponent() {
+        let config = Config::parse_mem(
+            r#"
+            layout {
+                tab-indicator {
+                    corner-radius-exponent "continuous"
+                }
+            }
+
+            window-rule {
+                geometry-corner-radius-exponent 4
+            }
+
+            window-rule {
+                geometry-corner-radius-exponent "continuous"
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.layout.tab_indicator.corner_radius_exponent,
+            f64::from(CONTINUOUS_CORNER_EXPONENT)
+        );
+        let exponents: Vec<_> = config
+            .window_rules
+            .iter()
+            .map(|rule| rule.geometry_corner_radius_exponent)
+            .collect();
+        assert_eq!(
+            exponents,
+            [Some(CornerExponent(4.)), Some(CornerExponent(0.))]
+        );
+
+        for invalid in ["\"round\"", "0.5"] {
+            let text = format!("window-rule {{ geometry-corner-radius-exponent {invalid}; }}");
+            assert!(
+                Config::parse_mem(&text).is_err(),
+                "{invalid} should be rejected"
+            );
+        }
+    }
 
     #[test]
     fn parse_gradient_interpolation() {
