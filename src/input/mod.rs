@@ -2903,7 +2903,7 @@ impl State {
                     if is_overview_open || mod_down {
                         let location = pointer.current_location();
 
-                        if !is_overview_open {
+                        if !is_overview_open && self.niri.focuses_on_click(&window) {
                             self.niri.layout.activate_window(&window);
                         }
 
@@ -2981,7 +2981,9 @@ impl State {
                                 }
                             }
 
-                            self.niri.layout.activate_window(&window);
+                            if self.niri.focuses_on_click(&window) {
+                                self.niri.layout.activate_window(&window);
+                            }
 
                             if self
                                 .niri
@@ -3003,7 +3005,7 @@ impl State {
                     }
                 }
 
-                if !is_overview_open {
+                if !is_overview_open && self.niri.focuses_on_click(&window) {
                     self.niri.layout.activate_window(&window);
                 }
 
@@ -3682,7 +3684,9 @@ impl State {
                             }
                         }
 
-                        self.niri.layout.activate_window(&window);
+                        if is_overview_open || self.niri.focuses_on_click(&window) {
+                            self.niri.layout.activate_window(&window);
+                        }
 
                         // FIXME: granular.
                         self.niri.queue_redraw_all();
@@ -4191,7 +4195,9 @@ impl State {
                 );
                 handle.set_grab(self, grab, serial);
             } else if let Some((window, _)) = under.window {
-                self.niri.layout.activate_window(&window);
+                if self.niri.focuses_on_click(&window) {
+                    self.niri.layout.activate_window(&window);
+                }
 
                 // Check if we need to start a touch move grab.
                 if mod_down {
