@@ -28,6 +28,12 @@ output "eDP-1" {
         // ...layout settings for eDP-1...
     }
 
+    // color-correction {
+    //     input-transfer "gamma2.2"
+    //     display-transfer "gamma2.2"
+    //     red x=0.680 y=0.320
+    // }
+
     // Custom modes. Caution: may damage your display.
     // mode custom=true "1920x1080@100"
     // modeline 173.00  1920 2048 2248 2576  1080 1083 1088 1120 "-hsync" "+vsync"
@@ -306,6 +312,48 @@ output "DP-2" {
     }
 }
 ```
+
+### `color-correction`
+
+Corrects the oversaturation of wide-gamut monitors without a usable sRGB mode, like Windows' "sRGB clamp" or novideo_srgb.
+niri renders everything as sRGB; this converts it into the display's native primaries with the GPU's color pipeline (the `DEGAMMA_LUT`, `CTM` and `GAMMA_LUT` CRTC properties).
+
+```kdl
+output "DP-1" {
+    color-correction {
+        // off
+
+        // How the rendered image is encoded: "srgb" or "gamma<exponent>". Default "gamma2.2".
+        input-transfer "gamma2.2"
+        // How the display decodes its input. Defaults to input-transfer.
+        display-transfer "gamma2.2"
+
+        // Native primaries and white point of the display, in CIE 1931 xy.
+        // Each one that is left out comes from the EDID; white falls back to D65.
+        red x=0.680 y=0.320
+        green x=0.265 y=0.690
+        blue x=0.150 y=0.060
+        white x=0.3127 y=0.3290
+    }
+}
+```
+
+The conversion is relative colorimetric: sRGB white maps onto the display's white, so neutral grays keep their color, and the white point is whatever the monitor's color temperature setting gives.
+
+When `input-transfer` and `display-transfer` are the same, grays pass through unchanged and only colors are corrected.
+Set them differently to also change the tone response, e.g. `display-transfer "gamma2.4"` for a monitor that measures closer to 2.4.
+
+EDIDs often report the panel's primaries inaccurately.
+If colors still look oversaturated (red being a common culprit), override the primaries with measured values, e.g. from a colorimeter or a review.
+
+Setting `off` or removing the section restores the uncorrected output.
+Color correction works only on the TTY backend.
+If the driver rejects it, niri logs a warning and leaves the output uncorrected.
+
+Gamma adjustment tools such as wlsunset (wlr-gamma-control) keep working: their ramp is applied after the correction, to the signal sent to the display.
+
+> [!NOTE]
+> The GPU interpolates the `GAMMA_LUT` between evenly spaced points in linear light, so the very darkest shades lose some precision: with 1024 entries, 8-bit levels 1–6 come out up to 3 levels darker.
 
 ### Layout config overrides
 
