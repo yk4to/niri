@@ -15,7 +15,7 @@ use bytemuck::cast_slice_mut;
 use drm_ffi::drm_mode_modeinfo;
 use libc::dev_t;
 use niri_config::output::Modeline;
-use niri_config::{Config, OutputName};
+use niri_config::{Chromaticity, Config, OutputName};
 use niri_ipc::{HSyncPolarity, VSyncPolarity};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
@@ -68,6 +68,7 @@ use crate::niri::{Niri, RedrawState, State};
 use crate::render_helpers::debug::draw_damage;
 use crate::render_helpers::renderer::AsGlesRenderer;
 use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
+use crate::utils::color_correction::{self, ColorCorrection, EdidPrimaries};
 use crate::utils::{get_monotonic_time, is_laptop_panel, logical_output, PanelOrientation};
 
 const SUPPORTED_COLOR_FORMATS: [Fourcc; 4] = [
@@ -378,6 +379,8 @@ struct Surface {
     gamma_props: Option<GammaProps>,
     /// Gamma change to apply upon session resume.
     pending_gamma_change: Option<Option<Vec<u16>>>,
+    /// Read once on connection; a different monitor gets a new surface.
+    edid_primaries: EdidPrimaries,
     /// Tracy frame that goes from vblank to vblank.
     vblank_frame: Option<tracy_client::Frame>,
     /// Frame name for the VBlank frame.
@@ -398,7 +401,30 @@ struct GammaProps {
     crtc: crtc::Handle,
     gamma_lut: property::Handle,
     gamma_lut_size: property::Handle,
-    previous_blob: Option<NonZeroU64>,
+    color: Option<ColorProps>,
+    /// Last ramp from wlr-gamma-control, kept to compose it with the color correction.
+    ramp: Option<Vec<u16>>,
+    correction: Option<ColorCorrection>,
+    correction_state: CorrectionState,
+    gamma_blob: Option<NonZeroU64>,
+    degamma_blob: Option<NonZeroU64>,
+    ctm_blob: Option<NonZeroU64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ColorProps {
+    degamma_lut: property::Handle,
+    degamma_lut_size: property::Handle,
+    ctm: property::Handle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CorrectionState {
+    Ok,
+    /// The first attempt failed; try once more when the CRTC is surely active.
+    RetryAfterVblank,
+    /// Gave up until the correction changes; the output is uncorrected.
+    Failed,
 }
 
 struct ConnectorProperties<'a> {
@@ -697,8 +723,8 @@ impl Tty {
                             if let Err(err) = res {
                                 warn!("error applying pending gamma change: {err:?}");
                             }
-                        } else if let Some(gamma_props) = &surface.gamma_props {
-                            if let Err(err) = gamma_props.restore_gamma(&device.drm) {
+                        } else if let Some(gamma_props) = &mut surface.gamma_props {
+                            if let Err(err) = gamma_props.restore(&device.drm) {
                                 warn!("error restoring gamma: {err:?}");
                             }
                         }
@@ -1332,6 +1358,14 @@ impl Tty {
             debug!("couldn't reset gamma: {err:?}");
         }
 
+        let edid_primaries = get_edid_info(&device.drm, connector.handle())
+            .map(|info| edid_primaries(&info))
+            .unwrap_or_else(|err| {
+                debug!("couldn't read color primaries from EDID: {err:?}");
+                EdidPrimaries::default()
+            });
+        debug!("EDID color primaries: {edid_primaries:?}");
+
         let surface = device
             .drm
             .create_surface(crtc, mode, &[connector.handle()])?;
@@ -1532,6 +1566,7 @@ impl Tty {
             dmabuf_feedback,
             gamma_props,
             pending_gamma_change: None,
+            edid_primaries,
             vblank_frame: None,
             vblank_frame_name,
             time_since_presentation_plot_name,
@@ -1541,6 +1576,10 @@ impl Tty {
 
         let res = device.surfaces.insert(crtc, surface);
         assert!(res.is_none(), "crtc must not have already existed");
+
+        let surface = device.surfaces.get_mut(&crtc).unwrap();
+        let correction = resolve_color_correction(&surface.name, &config, &edid_primaries);
+        set_surface_color_correction(&device.drm, surface, correction);
 
         niri.add_output(output.clone(), Some(refresh_interval(mode)), vrr_enabled);
 
@@ -1558,6 +1597,7 @@ impl Tty {
     }
 
     fn connector_disconnected(&mut self, niri: &mut Niri, node: DrmNode, crtc: crtc::Handle) {
+        let session_active = self.session.is_active();
         let Some(device) = self.devices.get_mut(&node) else {
             debug!("disconnecting connector for crtc: {crtc:?}");
             error!("missing device");
@@ -1588,6 +1628,13 @@ impl Tty {
         };
 
         debug!("disconnecting connector: {:?}", surface.name.connector);
+
+        let mut surface = surface;
+        if let Some(gamma_props) = surface.gamma_props.take() {
+            if session_active {
+                gamma_props.release(&device.drm);
+            }
+        }
 
         let output = niri
             .global_space
@@ -1628,6 +1675,10 @@ impl Tty {
 
         // Finish the Tracy frame, if any.
         drop(surface.vblank_frame.take());
+
+        if let Some(gamma_props) = &mut surface.gamma_props {
+            gamma_props.on_vblank(&device.drm);
+        }
 
         let name = &surface.name.connector;
         trace!("vblank on {name} {meta:?}");
@@ -2390,6 +2441,10 @@ impl Tty {
                     continue;
                 }
 
+                let correction =
+                    resolve_color_correction(&surface.name, &config, &surface.edid_primaries);
+                set_surface_color_correction(&device.drm, surface, correction);
+
                 // Check if we need to change the mode.
                 let Some(connector) = device.drm_scanner.connectors().get(&surface.connector)
                 else {
@@ -2588,6 +2643,9 @@ impl GammaProps {
     fn new(device: &DrmDevice, crtc: crtc::Handle) -> anyhow::Result<Self> {
         let mut gamma_lut = None;
         let mut gamma_lut_size = None;
+        let mut degamma_lut = None;
+        let mut degamma_lut_size = None;
+        let mut ctm = None;
 
         let props = device
             .get_properties(crtc)
@@ -2601,21 +2659,20 @@ impl GammaProps {
                 continue;
             };
 
+            let is_blob = matches!(info.value_type(), property::ValueType::Blob);
+            let is_range = matches!(info.value_type(), property::ValueType::UnsignedRange(_, _));
             match name {
                 "GAMMA_LUT" => {
-                    ensure!(
-                        matches!(info.value_type(), property::ValueType::Blob),
-                        "wrong GAMMA_LUT value type"
-                    );
+                    ensure!(is_blob, "wrong GAMMA_LUT value type");
                     gamma_lut = Some(prop);
                 }
                 "GAMMA_LUT_SIZE" => {
-                    ensure!(
-                        matches!(info.value_type(), property::ValueType::UnsignedRange(_, _)),
-                        "wrong GAMMA_LUT_SIZE value type"
-                    );
+                    ensure!(is_range, "wrong GAMMA_LUT_SIZE value type");
                     gamma_lut_size = Some(prop);
                 }
+                "DEGAMMA_LUT" if is_blob => degamma_lut = Some(prop),
+                "DEGAMMA_LUT_SIZE" if is_range => degamma_lut_size = Some(prop),
+                "CTM" if is_blob => ctm = Some(prop),
                 _ => (),
             }
         }
@@ -2623,11 +2680,26 @@ impl GammaProps {
         let gamma_lut = gamma_lut.context("missing GAMMA_LUT property")?;
         let gamma_lut_size = gamma_lut_size.context("missing GAMMA_LUT_SIZE property")?;
 
+        let color = match (degamma_lut, degamma_lut_size, ctm) {
+            (Some(degamma_lut), Some(degamma_lut_size), Some(ctm)) => Some(ColorProps {
+                degamma_lut,
+                degamma_lut_size,
+                ctm,
+            }),
+            _ => None,
+        };
+
         Ok(Self {
             crtc,
             gamma_lut,
             gamma_lut_size,
-            previous_blob: None,
+            color,
+            ramp: None,
+            correction: None,
+            correction_state: CorrectionState::Ok,
+            gamma_blob: None,
+            degamma_blob: None,
+            ctm_blob: None,
         })
     }
 
@@ -2640,85 +2712,322 @@ impl GammaProps {
     fn set_gamma(&mut self, device: &DrmDevice, gamma: Option<&[u16]>) -> anyhow::Result<()> {
         let _span = tracy_client::span!("GammaProps::set_gamma");
 
-        let blob = if let Some(gamma) = gamma {
+        if let Some(gamma) = gamma {
             let gamma_size = self
                 .gamma_size(device)
                 .context("error getting gamma size")? as usize;
 
             ensure!(gamma.len() == gamma_size * 3, "wrong gamma length");
+        }
 
-            #[allow(non_camel_case_types)]
-            #[repr(C)]
-            #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-            pub struct drm_color_lut {
-                pub red: u16,
-                pub green: u16,
-                pub blue: u16,
-                pub reserved: u16,
+        self.ramp = gamma.map(<[u16]>::to_vec);
+        self.apply(device)
+    }
+
+    /// Sets the color correction, applying it if it changed.
+    ///
+    /// A correction that failed is not retried until it changes.
+    fn set_color_correction(
+        &mut self,
+        device: &DrmDevice,
+        correction: Option<ColorCorrection>,
+    ) -> anyhow::Result<()> {
+        if self.correction == correction {
+            return Ok(());
+        }
+
+        self.correction = correction;
+        self.correction_state = CorrectionState::Ok;
+        self.apply(device)
+    }
+
+    /// Re-applies everything, e.g. after another DRM master may have changed it.
+    fn restore(&mut self, device: &DrmDevice) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("GammaProps::restore");
+        self.apply(device)
+    }
+
+    fn on_vblank(&mut self, device: &DrmDevice) {
+        if self.correction_state == CorrectionState::RetryAfterVblank {
+            if let Err(err) = self.apply(device) {
+                warn!("error applying gamma: {err:?}");
             }
+        }
+    }
 
-            let (red, rest) = gamma.split_at(gamma_size);
-            let (blue, green) = rest.split_at(gamma_size);
-            let mut data = zip(zip(red, blue), green)
-                .map(|((&red, &green), &blue)| drm_color_lut {
-                    red,
-                    green,
-                    blue,
-                    reserved: 0,
-                })
-                .collect::<Vec<_>>();
-            let data = cast_slice_mut(&mut data);
+    fn apply(&mut self, device: &DrmDevice) -> anyhow::Result<()> {
+        if let Some(correction) = self.correction {
+            if self.correction_state != CorrectionState::Failed {
+                match self.commit_correction(device, &correction) {
+                    Ok(()) => {
+                        if self.correction_state == CorrectionState::RetryAfterVblank {
+                            debug!("color correction applied on retry");
+                        }
+                        self.correction_state = CorrectionState::Ok;
+                        return Ok(());
+                    }
+                    Err(err) if self.correction_state == CorrectionState::Ok => {
+                        // Some drivers may reject color state while the CRTC is still off.
+                        debug!("error applying color correction, will retry after vblank: {err:?}");
+                        self.correction_state = CorrectionState::RetryAfterVblank;
+                    }
+                    Err(err) => {
+                        warn!(
+                            "error applying color correction, \
+                             falling back to uncorrected output: {err:?}"
+                        );
+                        self.correction_state = CorrectionState::Failed;
+                    }
+                }
+            }
+        }
 
-            let blob = drm_ffi::mode::create_property_blob(device.as_fd(), data)
-                .context("error creating property blob")?;
-            NonZeroU64::new(u64::from(blob.blob_id))
-        } else {
-            None
+        self.commit_plain(device)
+    }
+
+    fn commit_correction(
+        &mut self,
+        device: &DrmDevice,
+        correction: &ColorCorrection,
+    ) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("GammaProps::commit_correction");
+
+        ensure!(
+            device.is_atomic(),
+            "color correction needs atomic modesetting"
+        );
+        let color = self
+            .color
+            .context("CRTC has no DEGAMMA_LUT, DEGAMMA_LUT_SIZE or CTM property")?;
+
+        let degamma_size = get_drm_property(device, self.crtc, color.degamma_lut_size)
+            .context("missing DEGAMMA_LUT_SIZE property")? as usize;
+        let gamma_size = self.gamma_size(device)? as usize;
+        ensure!(
+            degamma_size >= 2 && gamma_size >= 2,
+            "LUTs are too small: DEGAMMA_LUT_SIZE {degamma_size}, GAMMA_LUT_SIZE {gamma_size}"
+        );
+
+        let mut degamma = color_correction::degamma_lut(correction.input_transfer, degamma_size);
+        let mut ctm = color_correction::ctm_to_drm(&correction.matrix);
+        let mut gamma = color_correction::gamma_lut(
+            correction.display_transfer,
+            gamma_size,
+            self.ramp.as_deref(),
+        );
+
+        let [degamma, ctm, gamma] = create_blobs(
+            device,
+            [
+                cast_slice_mut(&mut degamma),
+                cast_slice_mut(&mut ctm),
+                cast_slice_mut(&mut gamma),
+            ],
+        )?;
+        let blobs = Blobs {
+            gamma: Some(gamma),
+            degamma: Some(degamma),
+            ctm: Some(ctm),
         };
 
-        {
-            let _span = tracy_client::span!("set_property");
+        let mut req = AtomicModeReq::new();
+        req.add_property(self.crtc, color.degamma_lut, blob_value(blobs.degamma));
+        req.add_property(self.crtc, color.ctm, blob_value(blobs.ctm));
+        req.add_property(self.crtc, self.gamma_lut, blob_value(blobs.gamma));
 
-            let blob = blob.map(NonZeroU64::get).unwrap_or(0);
-            device
-                .set_property(
-                    self.crtc,
-                    self.gamma_lut,
-                    property::Value::Blob(blob).into(),
-                )
-                .context("error setting GAMMA_LUT")
-                .inspect_err(|_| {
-                    if blob != 0 {
-                        // Destroy the blob we just allocated.
-                        if let Err(err) = device.destroy_property_blob(blob) {
-                            warn!("error destroying GAMMA_LUT property blob: {err:?}");
-                        }
-                    }
-                })?;
+        // Property presence does not guarantee that the driver accepts this combination.
+        let res = device
+            .atomic_commit(AtomicCommitFlags::TEST_ONLY, req.clone())
+            .context("test commit rejected the color correction")
+            .and_then(|()| {
+                device
+                    .atomic_commit(AtomicCommitFlags::empty(), req)
+                    .context("error committing the color correction")
+            });
+        if let Err(err) = res {
+            blobs.destroy(device);
+            return Err(err);
         }
 
-        if let Some(blob) = mem::replace(&mut self.previous_blob, blob) {
-            if let Err(err) = device.destroy_property_blob(blob.get()) {
-                warn!("error destroying previous GAMMA_LUT blob: {err:?}");
-            }
-        }
-
+        self.replace_blobs(device, blobs);
         Ok(())
     }
 
-    fn restore_gamma(&self, device: &DrmDevice) -> anyhow::Result<()> {
-        let _span = tracy_client::span!("GammaProps::restore_gamma");
+    /// Applies only the client gamma ramp, clearing any color correction.
+    fn commit_plain(&mut self, device: &DrmDevice) -> anyhow::Result<()> {
+        let _span = tracy_client::span!("GammaProps::commit_plain");
 
-        let blob = self.previous_blob.map(NonZeroU64::get).unwrap_or(0);
-        device
-            .set_property(
-                self.crtc,
-                self.gamma_lut,
-                property::Value::Blob(blob).into(),
-            )
-            .context("error setting GAMMA_LUT")?;
+        let mut blobs = Blobs::default();
+        if let Some(ramp) = &self.ramp {
+            let mut data = color_correction::ramp_to_lut(ramp);
+            blobs.gamma = Some(create_blob(device, cast_slice_mut(&mut data))?);
+        }
 
+        let color = self.color.filter(|color| {
+            self.degamma_blob.is_some()
+                || self.ctm_blob.is_some()
+                || get_drm_property(device, self.crtc, color.degamma_lut).unwrap_or(0) != 0
+                || get_drm_property(device, self.crtc, color.ctm).unwrap_or(0) != 0
+        });
+
+        let res = match color {
+            // Clear the color correction in the same commit to avoid a frame with half of it.
+            Some(color) if device.is_atomic() => {
+                let mut req = AtomicModeReq::new();
+                req.add_property(self.crtc, color.degamma_lut, blob_value(None));
+                req.add_property(self.crtc, color.ctm, blob_value(None));
+                req.add_property(self.crtc, self.gamma_lut, blob_value(blobs.gamma));
+                device
+                    .atomic_commit(AtomicCommitFlags::empty(), req)
+                    .context("error clearing color correction")
+            }
+            _ => {
+                let _span = tracy_client::span!("set_property");
+                device
+                    .set_property(self.crtc, self.gamma_lut, blob_value(blobs.gamma).into())
+                    .context("error setting GAMMA_LUT")
+            }
+        };
+        if let Err(err) = res {
+            blobs.destroy(device);
+            return Err(err);
+        }
+
+        self.replace_blobs(device, blobs);
         Ok(())
+    }
+
+    /// Clears everything this CRTC got from us, before handing it back.
+    fn release(mut self, device: &DrmDevice) {
+        if self.degamma_blob.is_none() && self.ctm_blob.is_none() {
+            // Plain gamma has always been left as is.
+            self.replace_blobs(device, Blobs::default());
+            return;
+        }
+
+        self.ramp = None;
+        self.correction = None;
+        if let Err(err) = self.commit_plain(device) {
+            debug!("error clearing color correction: {err:?}");
+        }
+        self.replace_blobs(device, Blobs::default());
+    }
+
+    fn replace_blobs(&mut self, device: &DrmDevice, new: Blobs) {
+        let old = Blobs {
+            gamma: mem::replace(&mut self.gamma_blob, new.gamma),
+            degamma: mem::replace(&mut self.degamma_blob, new.degamma),
+            ctm: mem::replace(&mut self.ctm_blob, new.ctm),
+        };
+        old.destroy(device);
+    }
+}
+
+#[derive(Default)]
+struct Blobs {
+    gamma: Option<NonZeroU64>,
+    degamma: Option<NonZeroU64>,
+    ctm: Option<NonZeroU64>,
+}
+
+impl Blobs {
+    fn destroy(self, device: &DrmDevice) {
+        for blob in [self.gamma, self.degamma, self.ctm].into_iter().flatten() {
+            if let Err(err) = device.destroy_property_blob(blob.get()) {
+                warn!("error destroying property blob: {err:?}");
+            }
+        }
+    }
+}
+
+fn create_blob(device: &DrmDevice, data: &mut [u8]) -> anyhow::Result<NonZeroU64> {
+    let blob = drm_ffi::mode::create_property_blob(device.as_fd(), data)
+        .context("error creating property blob")?;
+    NonZeroU64::new(u64::from(blob.blob_id)).context("kernel returned blob id 0")
+}
+
+/// Creates all blobs or none.
+fn create_blobs<const N: usize>(
+    device: &DrmDevice,
+    data: [&mut [u8]; N],
+) -> anyhow::Result<[NonZeroU64; N]> {
+    let mut created = Vec::with_capacity(N);
+    for data in data {
+        match create_blob(device, data) {
+            Ok(blob) => created.push(blob),
+            Err(err) => {
+                for blob in created {
+                    if let Err(err) = device.destroy_property_blob(blob.get()) {
+                        warn!("error destroying property blob: {err:?}");
+                    }
+                }
+                return Err(err);
+            }
+        }
+    }
+    Ok(created.try_into().unwrap())
+}
+
+fn blob_value(blob: Option<NonZeroU64>) -> property::Value<'static> {
+    property::Value::Blob(blob.map(NonZeroU64::get).unwrap_or(0))
+}
+
+/// Reads the base EDID chromaticity block; zeros (monochrome) are filtered out on resolve.
+fn edid_primaries(info: &libdisplay_info::info::Info) -> EdidPrimaries {
+    let Some(edid) = info.edid() else {
+        return EdidPrimaries::default();
+    };
+    let c = edid.chromaticity_coords();
+    let convert = |x: f32, y: f32| {
+        Some(Chromaticity {
+            x: f64::from(x),
+            y: f64::from(y),
+        })
+    };
+    EdidPrimaries {
+        red: convert(c.red_x, c.red_y),
+        green: convert(c.green_x, c.green_y),
+        blue: convert(c.blue_x, c.blue_y),
+        white: convert(c.white_x, c.white_y),
+    }
+}
+
+fn resolve_color_correction(
+    name: &OutputName,
+    config: &niri_config::Output,
+    edid: &EdidPrimaries,
+) -> Option<ColorCorrection> {
+    let config = config.color_correction.as_ref()?;
+    match ColorCorrection::resolve(config, edid) {
+        Ok(correction) => correction,
+        Err(err) => {
+            warn!(
+                "output {}: ignoring color-correction: {err}",
+                name.connector
+            );
+            None
+        }
+    }
+}
+
+fn set_surface_color_correction(
+    device: &DrmDevice,
+    surface: &mut Surface,
+    correction: Option<ColorCorrection>,
+) {
+    let name = &surface.name.connector;
+    let Some(gamma_props) = &mut surface.gamma_props else {
+        if correction.is_some() {
+            warn!("output {name}: color correction needs the GAMMA_LUT property");
+        }
+        return;
+    };
+
+    if let Some(correction) = &correction {
+        debug!("output {name}: color correction {correction:?}");
+    }
+    if let Err(err) = gamma_props.set_color_correction(device, correction) {
+        warn!("output {name}: error applying gamma: {err:?}");
     }
 }
 

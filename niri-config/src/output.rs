@@ -76,6 +76,8 @@ pub struct Output {
     pub hot_corners: Option<HotCorners>,
     #[knuffel(child)]
     pub layout: Option<LayoutPart>,
+    #[knuffel(child)]
+    pub color_correction: Option<ColorCorrection>,
 }
 
 impl Output {
@@ -108,6 +110,7 @@ impl Default for Output {
             backdrop_color: None,
             hot_corners: None,
             layout: None,
+            color_correction: None,
         }
     }
 }
@@ -132,6 +135,152 @@ pub struct Position {
 pub struct Vrr {
     #[knuffel(property, default = false)]
     pub on_demand: bool,
+}
+
+/// Converts sRGB-rendered output into the display's native gamut through the KMS color pipeline.
+#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq, Default)]
+pub struct ColorCorrection {
+    #[knuffel(child)]
+    pub off: bool,
+    /// Transfer function that the rendered content is encoded with.
+    #[knuffel(child, unwrap(argument, str))]
+    pub input_transfer: Option<TransferFunction>,
+    /// Transfer function of the display; defaults to `input_transfer`.
+    #[knuffel(child, unwrap(argument, str))]
+    pub display_transfer: Option<TransferFunction>,
+    #[knuffel(child)]
+    pub red: Option<Chromaticity>,
+    #[knuffel(child)]
+    pub green: Option<Chromaticity>,
+    #[knuffel(child)]
+    pub blue: Option<Chromaticity>,
+    #[knuffel(child)]
+    pub white: Option<Chromaticity>,
+}
+
+impl ColorCorrection {
+    pub const DEFAULT_INPUT_TRANSFER: TransferFunction = TransferFunction::Gamma(2.2);
+
+    pub fn input_transfer(&self) -> TransferFunction {
+        self.input_transfer.unwrap_or(Self::DEFAULT_INPUT_TRANSFER)
+    }
+
+    pub fn display_transfer(&self) -> TransferFunction {
+        self.display_transfer
+            .unwrap_or_else(|| self.input_transfer())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TransferFunction {
+    /// The piecewise sRGB function from IEC 61966-2-1.
+    Srgb,
+    /// A pure power function with the given exponent.
+    Gamma(f64),
+}
+
+impl TransferFunction {
+    pub const MIN_GAMMA: f64 = 1.0;
+    pub const MAX_GAMMA: f64 = 3.0;
+}
+
+impl FromStr for TransferFunction {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s == "srgb" {
+            return Ok(Self::Srgb);
+        }
+
+        let err = || {
+            format!("invalid transfer function `{s}`, expected \"srgb\" or \"gamma<exponent>\", e.g. \"gamma2.2\"")
+        };
+        let exponent = s.strip_prefix("gamma").ok_or_else(err)?;
+        let exponent: f64 = exponent.parse().map_err(|_| err())?;
+        if !(Self::MIN_GAMMA..=Self::MAX_GAMMA).contains(&exponent) {
+            return Err(format!(
+                "gamma exponent must be between {} and {}",
+                Self::MIN_GAMMA,
+                Self::MAX_GAMMA
+            ));
+        }
+        Ok(Self::Gamma(exponent))
+    }
+}
+
+/// CIE 1931 xy chromaticity coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Chromaticity {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Chromaticity {
+    pub fn is_valid(self) -> bool {
+        // Spectral reds such as Display P3's sit right on x + y = 1.
+        self.x > 0. && self.y > 0. && self.x + self.y <= 1.
+    }
+}
+
+impl<S: ErrorSpan> Decode<S> for Chromaticity {
+    fn decode_node(node: &SpannedNode<S>, ctx: &mut Context<S>) -> Result<Self, DecodeError<S>> {
+        if let Some(type_name) = &node.type_name {
+            ctx.emit_error(DecodeError::unexpected(
+                type_name,
+                "type name",
+                "no type name expected for this node",
+            ));
+        }
+
+        for child in node.children() {
+            ctx.emit_error(DecodeError::unexpected(
+                child,
+                "node",
+                format!("unexpected node `{}`", child.node_name.escape_default()),
+            ));
+        }
+
+        if let Some(arg) = node.arguments.first() {
+            ctx.emit_error(DecodeError::unexpected(
+                &arg.literal,
+                "argument",
+                "unexpected argument, use the `x=` and `y=` properties",
+            ));
+        }
+
+        let mut x = None;
+        let mut y = None;
+        for (name, val) in &node.properties {
+            let slot = match &***name {
+                "x" => &mut x,
+                "y" => &mut y,
+                name_str => {
+                    ctx.emit_error(DecodeError::unexpected(
+                        name,
+                        "property",
+                        format!("unexpected property `{}`", name_str.escape_default()),
+                    ));
+                    continue;
+                }
+            };
+            let value: f64 = knuffel::traits::DecodeScalar::decode(val, ctx)?;
+            *slot = Some((value, val));
+        }
+
+        let (x, x_val) = x.ok_or_else(|| DecodeError::missing(node, "property `x` is required"))?;
+        let (y, y_val) = y.ok_or_else(|| DecodeError::missing(node, "property `y` is required"))?;
+
+        let chromaticity = Chromaticity { x, y };
+        if !chromaticity.is_valid() {
+            let span = if x > 0. && x < 1. { y_val } else { x_val };
+            return Err(DecodeError::conversion(
+                &span.literal,
+                "chromaticity must satisfy x > 0, y > 0 and x + y <= 1",
+            ));
+        }
+
+        Ok(chromaticity)
+    }
 }
 
 impl FromIterator<Output> for Outputs {
@@ -642,5 +791,92 @@ mod tests {
         ]
         "#
         );
+    }
+
+    fn parse_color_correction(body: &str) -> Result<Option<ColorCorrection>, String> {
+        let text = format!("output \"DP-1\" {{\n{body}\n}}");
+        crate::Config::parse_mem(&text)
+            .map(|config| config.outputs.0[0].color_correction)
+            .map_err(|err| format!("{err:?}"))
+    }
+
+    #[test]
+    fn parse_color_correction_full() {
+        let parsed = parse_color_correction(
+            r#"color-correction {
+                input-transfer "srgb"
+                display-transfer "gamma2.4"
+                red x=0.68 y=0.32
+                green x=0.265 y=0.69
+                blue x=0.15 y=0.06
+                white x=0.3127 y=0.329
+            }"#,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(
+            parsed,
+            ColorCorrection {
+                off: false,
+                input_transfer: Some(TransferFunction::Srgb),
+                display_transfer: Some(TransferFunction::Gamma(2.4)),
+                red: Some(Chromaticity { x: 0.68, y: 0.32 }),
+                green: Some(Chromaticity { x: 0.265, y: 0.69 }),
+                blue: Some(Chromaticity { x: 0.15, y: 0.06 }),
+                white: Some(Chromaticity {
+                    x: 0.3127,
+                    y: 0.329
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_color_correction_defaults() {
+        assert_eq!(parse_color_correction("").unwrap(), None);
+
+        let parsed = parse_color_correction("color-correction").unwrap().unwrap();
+        assert_eq!(parsed, ColorCorrection::default());
+        assert_eq!(parsed.input_transfer(), TransferFunction::Gamma(2.2));
+        assert_eq!(parsed.display_transfer(), TransferFunction::Gamma(2.2));
+
+        let parsed = parse_color_correction(r#"color-correction { input-transfer "srgb"; }"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.display_transfer(), TransferFunction::Srgb);
+
+        let parsed = parse_color_correction("color-correction { off; }")
+            .unwrap()
+            .unwrap();
+        assert!(parsed.off);
+    }
+
+    #[test]
+    fn parse_color_correction_errors() {
+        for body in [
+            r#"color-correction { input-transfer "pq"; }"#,
+            r#"color-correction { input-transfer "gamma"; }"#,
+            r#"color-correction { display-transfer "gamma0.5"; }"#,
+            r#"color-correction { display-transfer "gamma3.5"; }"#,
+            "color-correction { red x=0.7; }",
+            "color-correction { red x=0.7 y=0.4; }",
+            "color-correction { red x=0.0 y=0.3; }",
+            "color-correction { red x=-0.1 y=0.3; }",
+            "color-correction { red 0.68 0.32; }",
+            "color-correction { red x=0.68 y=0.32 z=0; }",
+        ] {
+            assert!(parse_color_correction(body).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn parse_transfer_function() {
+        assert_eq!("srgb".parse(), Ok(TransferFunction::Srgb));
+        assert_eq!("gamma2.2".parse(), Ok(TransferFunction::Gamma(2.2)));
+        assert_eq!("gamma1".parse(), Ok(TransferFunction::Gamma(1.)));
+        assert!("SRGB".parse::<TransferFunction>().is_err());
+        assert!("gamma 2.2".parse::<TransferFunction>().is_err());
+        assert!("gammaNaN".parse::<TransferFunction>().is_err());
     }
 }
