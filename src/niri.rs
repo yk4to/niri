@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use std::{env, mem, thread};
 
 use _server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationsMode;
-use anyhow::{bail, ensure, Context};
+use anyhow::{ensure, Context};
 use calloop::futures::Scheduler;
 use niri_config::debug::PreviewRender;
 use niri_config::{
@@ -4912,8 +4912,7 @@ impl Niri {
             let token = self
                 .event_loop
                 .insert_source(timer, move |_, _, data| {
-                    data.niri
-                        .on_virtual_vblank_timer(output_clone.clone());
+                    data.niri.on_virtual_vblank_timer(output_clone.clone());
                     TimeoutAction::Drop
                 })
                 .unwrap();
@@ -5629,9 +5628,13 @@ impl Niri {
             elements.push(elem);
         });
 
-        let Some(damage_tracker) = self.screencopy_state.damage_tracker(manager) else {
-            error!("screencopy queue must not be deleted as long as frames exist");
-            bail!("screencopy queue missing");
+        let mut temp_damage_tracker;
+        let damage_tracker = match self.screencopy_state.damage_tracker(manager) {
+            Some(damage_tracker) => damage_tracker,
+            None => {
+                temp_damage_tracker = OutputDamageTracker::new((0, 0), 1.0, Transform::Normal);
+                &mut temp_damage_tracker
+            }
         };
 
         let (_damages, states) =

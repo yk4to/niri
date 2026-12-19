@@ -7,10 +7,10 @@ use std::fs::File;
 use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
+use std::{iter, thread};
 
-use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufSource};
 use smithay::backend::drm::DrmNode;
 use smithay::backend::input::{InputEvent, TabletToolDescriptor};
 use smithay::desktop::{find_popup_root_surface, PopupKind, PopupManager};
@@ -18,12 +18,13 @@ use smithay::input::dnd::{self, DnDGrab, DndGrabHandler, DndTarget};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, Focus, PointerHandle};
 use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
 use smithay::output::Output;
+use smithay::reexports::calloop::Interest;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Point, Rectangle, Serial};
+use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::drm_lease::{
@@ -83,7 +84,9 @@ use crate::protocols::foreign_toplevel::{
 use crate::protocols::gamma_control::{GammaControlHandler, GammaControlManagerState};
 use crate::protocols::mutter_x11_interop::MutterX11InteropHandler;
 use crate::protocols::output_management::{OutputManagementHandler, OutputManagementManagerState};
-use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyManagerState};
+use crate::protocols::screencopy::{
+    Screencopy, ScreencopyBuffer, ScreencopyHandler, ScreencopyManagerState,
+};
 use crate::protocols::virtual_pointer::{
     VirtualPointerAxisEvent, VirtualPointerButtonEvent, VirtualPointerHandler,
     VirtualPointerInputBackend, VirtualPointerManagerState, VirtualPointerMotionAbsoluteEvent,
@@ -654,6 +657,42 @@ delegate_ext_workspace!(State);
 
 impl ScreencopyHandler for State {
     fn frame(&mut self, manager: &ZwlrScreencopyManagerV1, screencopy: Screencopy) {
+        // Rendering into a busy dmabuf would stall our single GPU context, and with it the scanout
+        // of every other output, so wait on the event loop until it's idle.
+        if let ScreencopyBuffer::Dmabuf(dmabuf) = screencopy.buffer() {
+            if let Ok(source) = DmabufSource::new(dmabuf.clone(), Interest::WRITE) {
+                let manager = manager.clone();
+                let mut screencopy = Some(screencopy);
+                let res = self
+                    .niri
+                    .event_loop
+                    .insert_source(source, move |_, _, state| {
+                        if let Some(screencopy) = screencopy.take() {
+                            state.handle_screencopy_frame(&manager, screencopy);
+                        }
+                        Ok(())
+                    });
+                if let Err(err) = res {
+                    warn!("error waiting for the screencopy buffer to be idle: {err:?}");
+                }
+                return;
+            }
+        }
+
+        self.handle_screencopy_frame(manager, screencopy);
+    }
+
+    fn screencopy_state(&mut self) -> &mut ScreencopyManagerState {
+        &mut self.niri.screencopy_state
+    }
+}
+
+impl State {
+    fn handle_screencopy_frame(
+        &mut self,
+        manager: &ZwlrScreencopyManagerV1,
+        screencopy: Screencopy,
+    ) {
         // This can happen if the output was removed before this was called.
         if !self.niri.output_exists(screencopy.output()) {
             trace!("screencopy output no longer exists");
@@ -662,9 +701,16 @@ impl ScreencopyHandler for State {
 
         // If with_damage then push it onto the queue for redraw of the output,
         // otherwise render it immediately.
-        if screencopy.with_damage() {
+        if screencopy.with_damage() && self.niri.screencopy_state.has_queue(manager) {
             self.niri.screencopy_state.push(manager, screencopy);
         } else {
+            if screencopy.with_damage() {
+                let size = screencopy.buffer_size();
+                screencopy.damage(iter::once(Rectangle::from_size(Size::from((
+                    size.w, size.h,
+                )))));
+            }
+
             self.backend.with_primary_renderer(|renderer| {
                 if let Err(err) = self
                     .niri
@@ -674,10 +720,6 @@ impl ScreencopyHandler for State {
                 }
             });
         }
-    }
-
-    fn screencopy_state(&mut self) -> &mut ScreencopyManagerState {
-        &mut self.niri.screencopy_state
     }
 }
 delegate_screencopy!(State);
