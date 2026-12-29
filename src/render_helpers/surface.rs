@@ -32,8 +32,8 @@ pub fn render_snapshot_from_surface_tree(
             if let Some(data) = data {
                 let data = &*data.lock().unwrap();
 
-                if let Some(view) = data.view() {
-                    location += view.offset.to_f64();
+                if let Some(offset) = data.children_offset(states) {
+                    location += offset.to_f64();
                     TraversalAction::DoChildren(location)
                 } else {
                     TraversalAction::SkipChildren
@@ -109,8 +109,8 @@ pub fn push_elements_from_surface_tree<R>(
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
             if let Some(data) = data {
-                if let Some(view) = data.lock().unwrap().view() {
-                    location += view.offset.to_f64().to_physical(scale);
+                if let Some(offset) = data.lock().unwrap().children_offset(states) {
+                    location += offset.to_f64().to_physical(scale);
                     TraversalAction::DoChildren(location)
                 } else {
                     TraversalAction::SkipChildren

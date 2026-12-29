@@ -288,6 +288,19 @@ impl Client {
         surface
     }
 
+    /// Creates a subsurface that never gets a buffer and only positions its children, like Firefox.
+    pub fn create_subsurface_group(&mut self, parent: &WlSurface, x: i32, y: i32) -> WlSurface {
+        let compositor = self.state.compositor.as_ref().unwrap();
+        let subcompositor = self.state.subcompositor.as_ref().unwrap();
+
+        let surface = compositor.create_surface(&self.qh, ());
+        let subsurface = subcompositor.get_subsurface(&surface, parent, &self.qh, ());
+        subsurface.set_position(x, y);
+        surface.commit();
+        parent.commit();
+        surface
+    }
+
     /// Drives the color-management requests an HDR-aware client (SDL3) sends at startup: create a
     /// surface feedback object and query the preferred image description and its information. The
     /// feedback object is kept alive so later preferred_changed events arrive.
@@ -527,8 +540,12 @@ impl Window {
     }
 
     pub fn attach_new_buffer(&self) {
+        self.attach_new_buffer_to(&self.surface);
+    }
+
+    pub fn attach_new_buffer_to(&self, surface: &WlSurface) {
         let buffer = self.spbm.create_u32_rgba_buffer(0, 0, 0, 0, &self.qh, ());
-        self.surface.attach(Some(&buffer), 0, 0);
+        surface.attach(Some(&buffer), 0, 0);
     }
 
     pub fn attach_null(&self) {
