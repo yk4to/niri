@@ -4349,10 +4349,7 @@ fn hdr_force_8bit() -> bool {
 /// Whether to offer 10-bit scanout formats for an output: only on outputs that opted into HDR
 /// (and can do it). Requesting a 10-bit framebuffer unconditionally hangs the initial modeset on
 /// some drivers (notably nvidia), so SDR outputs stay 8-bit exactly as upstream.
-fn wants_10bit_formats(
-    output: &niri_config::Output,
-    hdr_supported: bool,
-) -> bool {
+fn wants_10bit_formats(output: &niri_config::Output, hdr_supported: bool) -> bool {
     output.hdr.is_some() && hdr_supported && !hdr_force_8bit()
 }
 
