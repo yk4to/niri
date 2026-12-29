@@ -516,6 +516,8 @@ struct GammaProps {
     ramp: Option<Vec<u16>>,
     correction: Option<ColorCorrection>,
     correction_state: CorrectionState,
+    /// Set while the output is in HDR: the ramp and the correction both assume an SDR signal.
+    hdr: bool,
     gamma_blob: Option<NonZeroU64>,
     degamma_blob: Option<NonZeroU64>,
     ctm_blob: Option<NonZeroU64>,
@@ -2413,6 +2415,10 @@ impl Tty {
                 }
             }
 
+            // PQ on a connector that rejected HDR would look washed out; stay in SDR instead.
+            let signalled = surface.compositor.pending_color_state().hdr_metadata;
+            let blend_hdr = blend_hdr && signalled.is_some();
+
             (blend_hdr, hdr_desc.is_some(), reference_luminance)
         };
 
@@ -2422,6 +2428,11 @@ impl Tty {
         if surface.last_blend != Some(blend) {
             surface.last_blend = Some(blend);
             surface.compositor.reset_buffers();
+            if let Some(gamma_props) = &mut surface.gamma_props {
+                if let Err(err) = gamma_props.set_hdr(&device.drm, blend_hdr) {
+                    warn!("error updating gamma for HDR change: {err:?}");
+                }
+            }
         }
 
         let mut renderer = match self.gpu_manager.renderer(
@@ -2843,6 +2854,7 @@ impl Tty {
                 is_custom_mode: true,
                 vrr_supported: false,
                 vrr_enabled: false,
+                max_bpc: None,
                 logical,
             };
 
@@ -3359,6 +3371,7 @@ impl GammaProps {
             ramp: None,
             correction: None,
             correction_state: CorrectionState::Ok,
+            hdr: false,
             gamma_blob: None,
             degamma_blob: None,
             ctm_blob: None,
@@ -3403,6 +3416,16 @@ impl GammaProps {
         self.apply(device)
     }
 
+    /// Suspends the gamma ramp and the color correction while the output is in HDR.
+    fn set_hdr(&mut self, device: &DrmDevice, hdr: bool) -> anyhow::Result<()> {
+        if self.hdr == hdr {
+            return Ok(());
+        }
+
+        self.hdr = hdr;
+        self.apply(device)
+    }
+
     /// Re-applies everything, e.g. after another DRM master may have changed it.
     fn restore(&mut self, device: &DrmDevice) -> anyhow::Result<()> {
         let _span = tracy_client::span!("GammaProps::restore");
@@ -3418,7 +3441,7 @@ impl GammaProps {
     }
 
     fn apply(&mut self, device: &DrmDevice) -> anyhow::Result<()> {
-        if let Some(correction) = self.correction {
+        if let Some(correction) = self.correction.filter(|_| !self.hdr) {
             if self.correction_state != CorrectionState::Failed {
                 match self.commit_correction(device, &correction) {
                     Ok(()) => {
@@ -3520,7 +3543,7 @@ impl GammaProps {
         let _span = tracy_client::span!("GammaProps::commit_plain");
 
         let mut blobs = Blobs::default();
-        if let Some(ramp) = &self.ramp {
+        if let Some(ramp) = self.ramp.as_ref().filter(|_| !self.hdr) {
             let mut data = color_correction::ramp_to_lut(ramp);
             blobs.gamma = Some(create_blob(device, cast_slice_mut(&mut data))?);
         }

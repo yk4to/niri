@@ -472,6 +472,8 @@ If the driver rejects it, niri logs a warning and leaves the output uncorrected.
 
 Gamma adjustment tools such as wlsunset (wlr-gamma-control) keep working: their ramp is applied after the correction, to the signal sent to the display.
 
+While the output is in [HDR](#hdr), both the correction and the gamma ramp are suspended, since they assume an SDR signal; niri then converts sRGB to BT.2020 by itself.
+
 > [!NOTE]
 > The GPU interpolates the `GAMMA_LUT` between evenly spaced points in linear light, so the very darkest shades lose some precision: with 1024 entries, 8-bit levels 1–6 come out up to 3 levels darker.
 

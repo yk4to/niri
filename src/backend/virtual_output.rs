@@ -195,6 +195,7 @@ pub(super) fn create_virtual_output(
         is_custom_mode: true,
         vrr_supported: false,
         vrr_enabled: false,
+        max_bpc: None,
         logical: should_connect.then(|| logical_output(&output)),
     };
 
