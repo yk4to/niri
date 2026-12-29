@@ -77,6 +77,8 @@ impl CompositorHandler for State {
             return;
         }
 
+        self.update_video_enhancement(&root_surface);
+
         if surface == &root_surface {
             // This is a root surface commit. It might have mapped a previously-unmapped toplevel.
             if let Entry::Occupied(entry) = self.niri.unmapped_windows.entry(surface.clone()) {

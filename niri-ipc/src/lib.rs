@@ -826,6 +826,8 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         reference: Option<WorkspaceReferenceArg>,
     },
+    /// Toggle upscaling and HDR conversion of videos.
+    ToggleVideoEnhancement {},
     /// Toggle a debug tint on windows.
     ToggleDebugTint {},
     /// Toggle visualization of render element opaque regions.

@@ -12,6 +12,7 @@ use smithay::wayland::color::management::ColorManagementSurfaceCachedState;
 use super::blend::{BlendSurfaceRenderElement, ContentColor};
 use super::texture::TextureBuffer;
 use super::BakedBuffer;
+use crate::video_enhancement::enhanced_frame;
 
 /// Renders elements from a surface tree as textures into `storage`.
 pub fn render_snapshot_from_surface_tree(
@@ -146,7 +147,10 @@ pub fn push_elements_from_surface_tree<R>(
                     match WaylandSurfaceRenderElement::from_surface(
                         renderer, surface, states, location, alpha, kind,
                     ) {
-                        Ok(Some(surface)) => push(BlendSurfaceRenderElement::new(surface, content)),
+                        Ok(Some(surface)) => {
+                            let elem = BlendSurfaceRenderElement::new(surface, content);
+                            push(elem.with_enhanced(enhanced_frame(states)))
+                        }
                         Ok(None) => {} // surface is not mapped
                         Err(err) => {
                             warn!("failed to import surface: {}", err);

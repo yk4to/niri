@@ -23,6 +23,7 @@ pub mod rubber_band;
 pub mod screencasting;
 pub mod ui;
 pub mod utils;
+pub mod video_enhancement;
 pub mod window;
 
 #[cfg(test)]

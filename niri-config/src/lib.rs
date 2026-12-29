@@ -41,6 +41,7 @@ pub mod misc;
 pub mod output;
 pub mod recent_windows;
 pub mod utils;
+pub mod video_enhancement;
 pub mod window_rule;
 pub mod workspace;
 
@@ -61,6 +62,7 @@ use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{Flag, MergeWith as _};
+pub use crate::video_enhancement::{VideoEnhancement, VideoQuality};
 pub use crate::window_rule::{
     FloatingPosition, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
 };
@@ -94,6 +96,7 @@ pub struct Config {
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,
     pub recent_windows: RecentWindows,
+    pub video_enhancement: VideoEnhancement,
 }
 
 #[derive(Debug, Clone)]
@@ -238,6 +241,11 @@ where
 
                 "prefer-no-csd" => {
                     config.borrow_mut().prefer_no_csd = Flag::decode_node(node, ctx)?.0
+                }
+
+                "video-enhancement" => {
+                    let part = knuffel::Decode::decode_node(node, ctx)?;
+                    config.borrow_mut().video_enhancement = part;
                 }
 
                 "screenshot-path" => {
@@ -2431,6 +2439,13 @@ mod tests {
                         hotkey_overlay_title: None,
                     },
                 ],
+            },
+            video_enhancement: VideoEnhancement {
+                helper: None,
+                super_resolution: false,
+                quality: Medium,
+                hdr: false,
+                indicator: false,
             },
         }
         "#);

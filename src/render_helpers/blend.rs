@@ -21,11 +21,12 @@ use smithay::wayland::color::management::{
     ImageDescription, Primaries as CmPrimaries, TransferFunction as CmTransferFunction,
 };
 
-use smithay::backend::renderer::{ImportAll, Renderer};
+use smithay::backend::renderer::{ImportAll, Renderer, Texture as _};
 
 use super::renderer::AsGlesFrame as _;
 use super::shaders::Shaders;
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
+use crate::video_enhancement::EnhancedFrame;
 
 /// Default SDR reference white in cd/m² (BT.2408).
 pub const DEFAULT_REFERENCE_LUMINANCE: f64 = 203.;
@@ -288,11 +289,25 @@ pub fn srgb_to_pq(color: Color32F, ref_lum_scale: f32) -> Color32F {
 pub struct BlendSurfaceRenderElement<R: Renderer> {
     inner: WaylandSurfaceRenderElement<R>,
     content: ContentColor,
+    enhanced: Option<EnhancedFrame>,
 }
 
 impl<R: Renderer> BlendSurfaceRenderElement<R> {
     pub fn new(inner: WaylandSurfaceRenderElement<R>, content: ContentColor) -> Self {
-        Self { inner, content }
+        Self {
+            inner,
+            content,
+            enhanced: None,
+        }
+    }
+
+    /// Draws `frame` in place of the surface's buffer.
+    pub fn with_enhanced(mut self, frame: Option<EnhancedFrame>) -> Self {
+        if let Some(frame) = &frame {
+            self.content = frame.content;
+        }
+        self.enhanced = frame;
+        self
     }
 
     pub fn inner(&self) -> &WaylandSurfaceRenderElement<R> {
@@ -361,6 +376,39 @@ fn adjust_tex_program_for_content(
     }
 }
 
+impl<R: Renderer + ImportAll> BlendSurfaceRenderElement<R>
+where
+    R::TextureId: Clone + 'static,
+{
+    fn draw_enhanced(
+        &self,
+        enhanced: &EnhancedFrame,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        // `src` is in the client's buffer, which has another size.
+        let texture = enhanced.texture.size().to_f64();
+        let src = src.upscale(Scale::from((
+            texture.w / f64::from(enhanced.source.w),
+            texture.h / f64::from(enhanced.source.h),
+        )));
+        frame.render_texture_from_to(
+            &enhanced.texture,
+            src,
+            dst,
+            damage,
+            opaque_regions,
+            self.inner.transform(),
+            self.inner.alpha(),
+            None,
+            &[],
+        )
+    }
+}
+
 impl<R: Renderer + ImportAll> Element for BlendSurfaceRenderElement<R>
 where
     R::TextureId: Clone + 'static,
@@ -370,6 +418,9 @@ where
     }
 
     fn current_commit(&self) -> CommitCounter {
+        if let Some(frame) = &self.enhanced {
+            return frame.commit;
+        }
         self.inner.current_commit()
     }
 
@@ -394,6 +445,13 @@ where
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
+        if let Some(frame) = &self.enhanced {
+            return if commit == Some(frame.commit) {
+                DamageSet::default()
+            } else {
+                DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
+            };
+        }
         self.inner.damage_since(scale, commit)
     }
 
@@ -421,15 +479,19 @@ impl RenderElement<GlesRenderer> for BlendSurfaceRenderElement<GlesRenderer> {
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
         let saved = adjust_tex_program_for_content(frame, self.content);
-        let res = RenderElement::<GlesRenderer>::draw(
-            &self.inner,
-            frame,
-            src,
-            dst,
-            damage,
-            opaque_regions,
-            cache,
-        );
+        let res = if let Some(enhanced) = &self.enhanced {
+            self.draw_enhanced(enhanced, frame, src, dst, damage, opaque_regions)
+        } else {
+            RenderElement::<GlesRenderer>::draw(
+                &self.inner,
+                frame,
+                src,
+                dst,
+                damage,
+                opaque_regions,
+                cache,
+            )
+        };
         if let Some(saved) = saved {
             frame.set_tex_program_override(saved);
         }
@@ -439,7 +501,7 @@ impl RenderElement<GlesRenderer> for BlendSurfaceRenderElement<GlesRenderer> {
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         // Extended-linear buffers need the GL encode; their raw values must not be scanned
         // out.
-        if matches!(self.content, ContentColor::Linear { .. }) {
+        if self.enhanced.is_some() || matches!(self.content, ContentColor::Linear { .. }) {
             return None;
         }
         self.inner.underlying_storage(renderer)
@@ -460,7 +522,19 @@ impl<'render> RenderElement<TtyRenderer<'render>>
     ) -> Result<(), TtyRendererError<'render>> {
         let gles_frame = frame.as_gles_frame();
         let saved = adjust_tex_program_for_content(gles_frame, self.content);
-        let res = RenderElement::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache);
+        let res = if let Some(enhanced) = &self.enhanced {
+            self.draw_enhanced(
+                enhanced,
+                frame.as_gles_frame(),
+                src,
+                dst,
+                damage,
+                opaque_regions,
+            )
+            .map_err(Into::into)
+        } else {
+            RenderElement::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache)
+        };
         if let Some(saved) = saved {
             frame.as_gles_frame().set_tex_program_override(saved);
         }
@@ -473,7 +547,7 @@ impl<'render> RenderElement<TtyRenderer<'render>>
     ) -> Option<UnderlyingStorage<'_>> {
         // Extended-linear buffers need the GL encode; their raw values must not be scanned
         // out.
-        if matches!(self.content, ContentColor::Linear { .. }) {
+        if self.enhanced.is_some() || matches!(self.content, ContentColor::Linear { .. }) {
             return None;
         }
         self.inner.underlying_storage(renderer)

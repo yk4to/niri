@@ -62,6 +62,14 @@ blur {
     noise 0.02
     saturation 1.5
 }
+
+video-enhancement {
+    helper "/path/to/video-enhancer"
+    super-resolution
+    quality "medium"
+    hdr
+    indicator
+}
 ```
 
 ### `spawn-at-startup`
@@ -405,5 +413,38 @@ Values above `1` increase saturation; values below `1` reduce it.
 ```kdl
 blur {
     saturation 1.5
+}
+```
+
+### `video-enhancement`
+
+Have a helper program upscale videos and convert them to HDR with an AI model, similar to RTX Video on Windows.
+Fullscreen and windowed videos both work, as long as the application hands them to niri as NV12 dmabufs on a surface of their own.
+In Firefox and its derivatives this takes `gfx.color_management.hdr` in `about:config`.
+
+niri draws the client's own frames until the helper has something to show, and whenever it crashes or stalls.
+Only one video is enhanced at a time, the largest one.
+
+- `helper`: the program to run. Nothing happens without it. It is started with the first video and expects a socket on file descriptor 3.
+- `super-resolution`: upscale videos that are shown larger than they are. This doesn't depend on HDR.
+- `quality`: the quality of the upscaling, `"low"`, `"medium"` (default), `"high"` or `"ultra"`.
+- `hdr`: convert SDR videos to HDR while the output is in [HDR](./Configuration:-Outputs.md#hdr). With `mode="auto"` that is only the case for fullscreen windows.
+- `indicator`: show which of them are active in the corner of the video.
+
+Adding or removing this section can need a restart of niri and of the application, since it makes niri advertise color management.
+
+```kdl
+video-enhancement {
+    helper "/path/to/video-enhancer"
+    super-resolution
+    hdr
+}
+```
+
+The `toggle-video-enhancement` action turns it off and on again, for comparison:
+
+```kdl
+binds {
+    Mod+Shift+V { toggle-video-enhancement; }
 }
 ```

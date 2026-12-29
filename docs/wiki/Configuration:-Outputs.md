@@ -348,7 +348,7 @@ Opts this output into HDR. When present, niri:
   mode (sets the connector to BT.2020 and attaches a PQ `HDR_OUTPUT_METADATA` infoframe), and reverts
   to SDR when it stops.
 
-With no `hdr` node on any output, color management is not advertised at all and behavior is unchanged.
+With no `hdr` node on any output and no [`video-enhancement`](./Configuration:-Miscellaneous.md#video-enhancement), color management is not advertised at all and behavior is unchanged.
 HDR signalling only works on the TTY backend, and requires a GPU/display that exposes the HDR
 connector properties (amdgpu, recent Intel, and nvidia do).
 

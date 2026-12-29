@@ -195,6 +195,7 @@ use crate::utils::{
     logical_output, make_screenshot_path, output_matches_name, output_size, panel_orientation,
     send_scale_transform, with_ui_scale, write_png_rgba8, xwayland,
 };
+use crate::video_enhancement::VideoEnhancement;
 use crate::window::mapped::MappedId;
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
 use smithay::wayland::color::management::{
@@ -266,6 +267,8 @@ pub struct Niri {
     // Cached root surface for every surface, so that we can access it in destroyed() where the
     // normal get_parent() is cleared out.
     pub root_surface: HashMap<WlSurface, WlSurface>,
+
+    pub video_enhancement: VideoEnhancement,
 
     // Dmabuf readiness pre-commit hook for a surface.
     pub dmabuf_pre_commit_hook: HashMap<WlSurface, HookId>,
@@ -2443,12 +2446,18 @@ impl Niri {
         if !window.sizing_mode().is_fullscreen() {
             return None;
         }
-        surface_tree_hdr_description(window.toplevel().wl_surface())
+        let root = window.toplevel().wl_surface();
+        surface_tree_hdr_description(root).or_else(|| {
+            let (hdr, caps) = self.output_hdr_config(output)?;
+            self.video_enhancement
+                .shows_hdr(root)
+                .then(|| Self::hdr_blend_description(&hdr, caps))
+        })
     }
 
     /// Returns the HDR config of an output, but only if the output can actually do HDR
     /// (driver + sink capabilities probed by the backend), together with those capabilities.
-    fn output_hdr_config(
+    pub(crate) fn output_hdr_config(
         &self,
         output: &Output,
     ) -> Option<(niri_config::output::Hdr, OutputHdrCaps)> {
@@ -2760,7 +2769,11 @@ impl Niri {
         // before. Actual HDR signalling is additionally restricted to the TTY backend (it lives in
         // `Tty::render`), so advertising on winit/headless is harmless. (Snapshot taken at startup;
         // toggling `hdr` in the config needs a restart to (un)advertise the global.)
-        let advertise_color_management = config.borrow().outputs.0.iter().any(|o| o.hdr.is_some());
+        // Browsers also need it to put videos on surfaces of their own, where they can be enhanced.
+        let advertise_color_management = {
+            let config = config.borrow();
+            config.outputs.0.iter().any(|o| o.hdr.is_some()) || config.video_enhancement.is_on()
+        };
         let color_management_state = ColorManagementState::new::<State, _>(
             &display_handle,
             // ext_linear is what Mesa's Vulkan WSI needs (in combination with sRGB primaries
@@ -2947,6 +2960,7 @@ impl Niri {
             unmapped_layer_surfaces: HashSet::new(),
             mapped_layer_surfaces: HashMap::new(),
             root_surface: HashMap::new(),
+            video_enhancement: VideoEnhancement::default(),
             dmabuf_pre_commit_hook: HashMap::new(),
             blocker_cleared_tx,
             blocker_cleared_rx,
