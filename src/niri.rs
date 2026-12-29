@@ -197,6 +197,7 @@ use crate::ui::hotkey_overlay::HotkeyOverlay;
 use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
+use crate::utils::popup_scale::PopupScales;
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
 use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
 use crate::utils::vblank_throttle::VBlankThrottle;
@@ -4336,17 +4337,13 @@ impl Niri {
 
         let mapped_hit_data = |(mapped, hit): (&Mapped, HitType)| {
             let window = &mapped.window;
-            let f = mapped.ui_scale();
             let surface_and_pos = if let HitType::Input { win_pos } = hit {
                 let win_pos_within_output = win_pos;
-                window
-                    .surface_under(
-                        (pos_within_output - win_pos_within_output).downscale(f),
-                        WindowSurfaceType::ALL,
-                    )
-                    .map(|(s, pos_within_window)| {
+                mapped
+                    .surface_under(pos_within_output - win_pos_within_output)
+                    .map(|(s, pos_within_window, f)| {
                         // Pick a focus origin so that (pointer - origin) is in client units.
-                        let origin = pos_within_window.to_f64().upscale(f) + win_pos_within_output;
+                        let origin = pos_within_window + win_pos_within_output;
                         (
                             s,
                             pos_within_output - (pos_within_output - origin).downscale(f),
@@ -4617,9 +4614,21 @@ impl Niri {
             .map_or(1., |(mapped, _)| mapped.ui_scale())
     }
 
-    /// `scale-factor` rule of the window that `surface` belongs to, or 1 if none.
+    /// Scales of the window whose root surface is `root` and of its pop-ups, or 1 if none.
+    pub fn popup_scales_for_root(&self, root: &WlSurface) -> PopupScales {
+        self.layout
+            .find_window_and_output(root)
+            .map_or_else(PopupScales::default, |(mapped, _)| mapped.popup_scales())
+    }
+
+    /// `scale-factor` rule that applies to `surface` of a window or its pop-up, or 1 if none.
     pub fn ui_scale_for_surface(&self, surface: &WlSurface) -> f64 {
-        self.ui_scale_for_root(&self.find_root_shell_surface(surface))
+        let scales = self.popup_scales_for_root(&self.find_root_shell_surface(surface));
+        let popup = self.root_surface.get(surface).unwrap_or(surface);
+        match self.popups.find_popup(popup) {
+            Some(popup) => scales.of(&popup),
+            None => scales.window,
+        }
     }
 
     pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {

@@ -24,6 +24,10 @@ use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::{
+    Anchor, ConstraintAdjustment, Gravity, XdgPositioner,
+};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -102,6 +106,7 @@ pub struct State {
     pub info_target_luminance: Option<(u32, u32)>,
 
     pub windows: Vec<Window>,
+    pub popups: Vec<Popup>,
     pub layers: Vec<LayerSurface>,
 }
 
@@ -118,6 +123,15 @@ pub struct Window {
     pub close_requested: bool,
 
     pub configures_looked_at: usize,
+}
+
+pub struct Popup {
+    pub surface: WlSurface,
+    pub xdg_surface: XdgSurface,
+    pub xdg_popup: XdgPopup,
+    /// Last configured position and size.
+    pub geometry: (i32, i32, i32, i32),
+    pub serial: Option<u32>,
 }
 
 pub struct LayerSurface {
@@ -335,6 +349,7 @@ impl Client {
             info_luminances: None,
             info_target_luminance: None,
             windows: Vec::new(),
+            popups: Vec::new(),
             layers: Vec::new(),
         };
 
@@ -371,6 +386,55 @@ impl Client {
 
     pub fn window(&mut self, surface: &WlSurface) -> &mut Window {
         self.state.window(surface)
+    }
+
+    /// Creates a pop-up at a 1x1 anchor in `parent`, opening down-right, that may flip vertically.
+    pub fn create_popup(
+        &mut self,
+        parent: &XdgSurface,
+        anchor: (i32, i32),
+        size: (i32, i32),
+    ) -> &mut Popup {
+        let state = &mut self.state;
+        let surface = state
+            .compositor
+            .as_ref()
+            .unwrap()
+            .create_surface(&self.qh, ());
+        let wm_base = state.xdg_wm_base.as_ref().unwrap();
+        let positioner = wm_base.create_positioner(&self.qh, ());
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(anchor.0, anchor.1, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(ConstraintAdjustment::FlipY);
+
+        let xdg_surface = wm_base.get_xdg_surface(&surface, &self.qh, ());
+        let xdg_popup = xdg_surface.get_popup(Some(parent), &positioner, &self.qh, ());
+        surface.commit();
+        state.popups.push(Popup {
+            surface,
+            xdg_surface,
+            xdg_popup,
+            geometry: (0, 0, 0, 0),
+            serial: None,
+        });
+        state.popups.last_mut().unwrap()
+    }
+
+    /// Acks the configure of the last pop-up and maps it at the configured size.
+    pub fn map_last_popup(&mut self) {
+        let popup = self.state.popups.last().unwrap();
+        popup.xdg_surface.ack_configure(popup.serial.unwrap());
+
+        let spbm = self.state.spbm.as_ref().unwrap();
+        let viewporter = self.state.viewporter.as_ref().unwrap();
+        let buffer = spbm.create_u32_rgba_buffer(0, 0, 0, u32::MAX, &self.qh, ());
+        let viewport = viewporter.get_viewport(&popup.surface, &self.qh, ());
+        let (_, _, w, h) = popup.geometry;
+        viewport.set_destination(w, h);
+        popup.surface.attach(Some(&buffer), 0, 0);
+        popup.surface.commit();
     }
 
     /// Drives the color-management requests `wayland-info` sends: bind an output's image
@@ -1208,6 +1272,15 @@ impl Dispatch<XdgSurface, ()> for State {
     ) {
         match event {
             xdg_surface::Event::Configure { serial } => {
+                if let Some(popup) = state
+                    .popups
+                    .iter_mut()
+                    .find(|p| p.xdg_surface == *xdg_surface)
+                {
+                    popup.serial = Some(serial);
+                    return;
+                }
+
                 let window = state
                     .windows
                     .iter_mut()
@@ -1216,6 +1289,43 @@ impl Dispatch<XdgSurface, ()> for State {
                 let configure = window.pending_configure.clone();
                 window.configures_received.push((serial, configure));
             }
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Dispatch<XdgPositioner, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgPositioner,
+        _event: <XdgPositioner as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        unreachable!()
+    }
+}
+
+impl Dispatch<XdgPopup, ()> for State {
+    fn event(
+        state: &mut Self,
+        xdg_popup: &XdgPopup,
+        event: <XdgPopup as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        let mut popups = state.popups.iter_mut();
+        let popup = popups.find(|p| p.xdg_popup == *xdg_popup).unwrap();
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => popup.geometry = (x, y, width, height),
+            xdg_popup::Event::PopupDone => (),
             _ => unreachable!(),
         }
     }

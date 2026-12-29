@@ -2452,6 +2452,7 @@ mod tests {
                         saturation: None,
                     },
                     popups: PopupsRule {
+                        scale_factor: None,
                         opacity: None,
                         geometry_corner_radius: None,
                         geometry_corner_radius_exponent: None,
@@ -2509,6 +2510,7 @@ mod tests {
                         saturation: None,
                     },
                     popups: PopupsRule {
+                        scale_factor: None,
                         opacity: None,
                         geometry_corner_radius: None,
                         geometry_corner_radius_exponent: None,

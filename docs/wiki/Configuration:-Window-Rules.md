@@ -118,6 +118,7 @@ window-rule {
     }
 
     popups {
+        scale-factor 0.9
         opacity 0.5
         geometry-corner-radius 15
 
@@ -1219,6 +1220,10 @@ The properties work the same way as the corresponding window-rule properties, ex
 `opacity` is applied *on top* of the layer surface's own opacity rule, so setting both will make pop-ups more transparent than the surface.
 Other properties apply independently.
 
+`scale-factor` is relative to the output scale, like the window's own [`scale-factor`](#scale-factor), and replaces it for pop-ups.
+If unset, pop-ups are drawn at the window's scale.
+It has no effect in layer rules.
+
 > [!NOTE]
 > This block affects only pop-ups created by the app via Wayland's [xdg-popup](https://wayland.app/protocols/xdg-shell#xdg_popup) (which should be most of them).
 >
@@ -1256,6 +1261,17 @@ window-rule {
         background-effect {
             blur true
         }
+    }
+}
+```
+
+```kdl
+// Shrink the GTK-sized native menus of an Electron app, but not its web contents.
+window-rule {
+    match app-id="^inkdrop$"
+
+    popups {
+        scale-factor 0.886
     }
 }
 ```

@@ -116,6 +116,8 @@ pub enum VrrRule {
 #[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
 pub struct PopupsRule {
     #[knuffel(child, unwrap(argument))]
+    pub scale_factor: Option<FloatOrInt<0, 4>>,
+    #[knuffel(child, unwrap(argument))]
     pub opacity: Option<f32>,
     #[knuffel(child)]
     pub geometry_corner_radius: Option<CornerRadius>,
@@ -128,6 +130,9 @@ pub struct PopupsRule {
 /// Resolved popup-specific rules.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ResolvedPopupsRules {
+    /// Scale to draw popups at, relative to the output scale. Only used for windows.
+    pub scale_factor: Option<f64>,
+
     /// Extra opacity to draw popups with.
     pub opacity: Option<f32>,
 
@@ -142,6 +147,9 @@ pub struct ResolvedPopupsRules {
 
 impl MergeWith<PopupsRule> for ResolvedPopupsRules {
     fn merge_with(&mut self, part: &PopupsRule) {
+        if let Some(x) = part.scale_factor {
+            self.scale_factor = Some(x.0);
+        }
         if let Some(x) = part.opacity {
             self.opacity = Some(x);
         }

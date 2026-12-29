@@ -41,6 +41,7 @@ use crate::input::resize_grab::ResizeGrab;
 use crate::input::{AnyStartData, DOUBLE_CLICK_TIME};
 use crate::layout::ActivateWindow;
 use crate::niri::{CastTarget, PopupGrabState, State};
+use crate::utils::popup_scale::PopupScales;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
     get_monotonic_time, output_matches_name, send_scale_transform, update_tiled_state,
@@ -1274,7 +1275,7 @@ impl State {
                         let popup_kind = PopupKind::Xdg(popup.clone());
                         if let Some(output) = self.output_for_popup(&popup_kind) {
                             let ui_scale = find_popup_root_surface(&popup_kind)
-                                .map_or(1., |root| self.niri.ui_scale_for_root(&root));
+                                .map_or(1., |root| self.niri.popup_scales_for_root(&root).popup);
                             let scale = with_ui_scale(output.current_scale(), ui_scale);
                             let transform = output.current_transform();
                             with_states(surface, |data| {
@@ -1309,7 +1310,7 @@ impl State {
 
         // Figure out if the root is a window or a layer surface.
         if let Some((mapped, _)) = self.niri.layout.find_window_and_output(&root) {
-            self.unconstrain_window_popup(popup, &mapped.window, mapped.ui_scale());
+            self.unconstrain_window_popup(popup, &mapped.window, mapped.popup_scales());
         } else if let Some((layer_surface, output)) = self.niri.layout.outputs().find_map(|o| {
             let map = layer_map_for_output(o);
             let layer_surface = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL)?;
@@ -1324,23 +1325,25 @@ impl State {
         }
     }
 
-    fn unconstrain_window_popup(&self, popup: &PopupKind, window: &Window, ui_scale: f64) {
+    fn unconstrain_window_popup(&self, popup: &PopupKind, window: &Window, scales: PopupScales) {
         let ime = matches!(popup, PopupKind::InputMethod(_));
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let target = self.niri.layout.popup_target_rect(window, ime);
-        // The layout works in compositor units, the positioner in the client's.
-        let mut target = Rectangle::new(
-            target.loc.downscale(ui_scale),
-            target.size.downscale(ui_scale),
+        let mut target = self.niri.layout.popup_target_rect(window, ime);
+        target.loc -= scales.parent_offset(popup);
+        // The layout works in compositor units, the positioner in the parent's.
+        let parent_scale = scales.of_parent(popup);
+        let target = Rectangle::new(
+            target.loc.downscale(parent_scale),
+            target.size.downscale(parent_scale),
         );
-        target.loc -= get_popup_toplevel_coords(popup).to_f64();
 
         let geo_off = window.geometry().loc.to_f64();
+        let size_ratio = scales.of(popup) / parent_scale;
 
         // Don't add padding for IME popups; better to give them more space.
-        self.position_popup_within_rect(popup, geo_off, target, !ime);
+        self.position_popup_within_rect(popup, geo_off, target, size_ratio, !ime);
     }
 
     pub fn unconstrain_layer_shell_popup(
@@ -1378,7 +1381,7 @@ impl State {
         let geo_off = Point::new(0., 0.);
 
         // Don't add padding to layer-shell popups. It's not really needed, and it's unexpected.
-        self.position_popup_within_rect(popup, geo_off, target.to_f64(), false);
+        self.position_popup_within_rect(popup, geo_off, target.to_f64(), 1., false);
     }
 
     pub fn unconstrain_lock_popup(&self, popup: &PopupKind, output: &Output) {
@@ -1394,26 +1397,46 @@ impl State {
         let geo_off = Point::new(0., 0.);
 
         // Don't add padding to lock popups.
-        self.position_popup_within_rect(popup, geo_off, target.to_f64(), false);
+        self.position_popup_within_rect(popup, geo_off, target.to_f64(), 1., false);
     }
 
+    /// Positions `popup` within `target`, which is in the units of the popup's parent.
+    ///
+    /// `size_ratio` converts sizes from the popup's units to the parent's.
     fn position_popup_within_rect(
         &self,
         popup: &PopupKind,
         geo_off: Point<f64, Logical>,
         target: Rectangle<f64, Logical>,
+        size_ratio: f64,
         padding: bool,
     ) {
         match popup {
             PopupKind::Xdg(popup) => {
                 popup.with_pending_state(|state| {
-                    state.geometry = if padding {
-                        unconstrain_with_padding(state.positioner, target)
+                    let size = state.positioner.rect_size;
+                    let mut positioner = state.positioner;
+                    positioner.rect_size = size.to_f64().upscale(size_ratio).to_i32_round();
+
+                    let mut geometry = if padding {
+                        unconstrain_with_padding(positioner, target)
                     } else {
-                        state
-                            .positioner
-                            .get_unconstrained_geometry(target.to_i32_round())
+                        positioner.get_unconstrained_geometry(target.to_i32_round())
                     };
+
+                    // Convert back only what was resized, so that rounding doesn't change the size.
+                    let to_popup = |x: i32| (f64::from(x) / size_ratio).floor().max(1.) as i32;
+                    geometry.size.w = if geometry.size.w == positioner.rect_size.w {
+                        size.w
+                    } else {
+                        to_popup(geometry.size.w)
+                    };
+                    geometry.size.h = if geometry.size.h == positioner.rect_size.h {
+                        size.h
+                    } else {
+                        to_popup(geometry.size.h)
+                    };
+                    state.geometry = geometry;
                 });
             }
             PopupKind::InputMethod(popup) => {
@@ -1423,9 +1446,10 @@ impl State {
                 target.loc += geo_off;
 
                 let text_input_rectangle = popup.text_input_rectangle();
+                let bbox = utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0)).to_f64();
                 let mut bbox =
-                    utils::bbox_from_surface_tree(popup.wl_surface(), text_input_rectangle.loc)
-                        .to_f64();
+                    Rectangle::new(bbox.loc.upscale(size_ratio), bbox.size.upscale(size_ratio));
+                bbox.loc += text_input_rectangle.loc.to_f64();
 
                 // Position bbox horizontally first.
                 let overflow_x = (bbox.loc.x + bbox.size.w) - (target.loc.x + target.size.w);
@@ -1456,7 +1480,7 @@ impl State {
         let _span = tracy_client::span!("Niri::update_reactive_popups");
 
         let root = window.toplevel().expect("no x11 support").wl_surface();
-        let ui_scale = self.niri.ui_scale_for_root(root);
+        let scales = self.niri.popup_scales_for_root(root);
 
         for (popup, _) in PopupManager::popups_for_surface(
             window.toplevel().expect("no x11 support").wl_surface(),
@@ -1464,7 +1488,7 @@ impl State {
             match &popup {
                 xdg_popup @ PopupKind::Xdg(popup) => {
                     if popup.with_pending_state(|state| state.positioner.reactive) {
-                        self.unconstrain_window_popup(xdg_popup, window, ui_scale);
+                        self.unconstrain_window_popup(xdg_popup, window, scales);
                         if let Err(err) = popup.send_pending_configure() {
                             warn!("error re-configuring reactive popup: {err:?}");
                         }

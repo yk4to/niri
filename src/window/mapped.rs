@@ -9,8 +9,11 @@ use niri_config::{
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::space::SpaceElement as _;
-use smithay::desktop::utils::surface_primary_scanout_output;
-use smithay::desktop::{PopupKind, PopupManager, Window};
+use smithay::desktop::utils::{
+    bbox_from_surface_tree, surface_primary_scanout_output, under_from_surface_tree,
+    with_surfaces_surface_tree,
+};
+use smithay::desktop::{PopupKind, PopupManager, Window, WindowSurfaceType};
 use smithay::output::{self, Output};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -47,6 +50,7 @@ use crate::render_helpers::ui_scaled_surface::UiScaledSurfaceRenderElement;
 use crate::render_helpers::xray::XrayPos;
 use crate::render_helpers::{background_effect, BakedBuffer, RenderCtx};
 use crate::utils::id::IdCounter;
+use crate::utils::popup_scale::PopupScales;
 use crate::utils::transaction::Transaction;
 use crate::utils::{
     get_credentials_for_surface, send_scale_transform, snap_ui_scale, update_tiled_state,
@@ -354,7 +358,20 @@ impl Mapped {
     ///
     /// Snapped to the fractional-scale grid of the window's output, see [`snap_ui_scale`].
     pub fn ui_scale(&self) -> f64 {
-        let f = self.rules.scale_factor.unwrap_or(1.);
+        self.snap_to_output(self.rules.scale_factor.unwrap_or(1.))
+    }
+
+    /// Scales of the window and of its pop-ups (window rule `popups { scale-factor }`).
+    pub fn popup_scales(&self) -> PopupScales {
+        let window = self.ui_scale();
+        let popup = self.rules.popups.scale_factor;
+        PopupScales {
+            window,
+            popup: popup.map_or(window, |f| self.snap_to_output(f)),
+        }
+    }
+
+    fn snap_to_output(&self, f: f64) -> f64 {
         if f == 1. {
             return 1.;
         }
@@ -362,6 +379,35 @@ impl Mapped {
             Some((scale, _)) => snap_ui_scale(scale.fractional_scale(), f),
             None => f,
         }
+    }
+
+    /// Finds the surface under `pos`, which is relative to the surface origin of the window.
+    ///
+    /// Returns it with its origin, both in compositor units, and the scale it is drawn at.
+    pub fn surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>, f64)> {
+        let scales = self.popup_scales();
+
+        for (popup, _) in PopupManager::popups_for_surface(self.toplevel().wl_surface()) {
+            let f = scales.of(&popup);
+            let popup_pos = self.geometry_loc() + scales.surface_offset(&popup);
+            let under = under_from_surface_tree(
+                popup.wl_surface(),
+                (pos - popup_pos).downscale(f),
+                (0, 0),
+                WindowSurfaceType::ALL,
+            );
+            if let Some((surface, loc)) = under {
+                return Some((surface, popup_pos + loc.to_f64().upscale(f), f));
+            }
+        }
+
+        let f = scales.window;
+        let not_popup = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
+        let (surface, loc) = self.window.surface_under(pos.downscale(f), not_popup)?;
+        Some((surface, loc.to_f64().upscale(f), f))
     }
 
     fn to_client_size(&self, s: Size<i32, Logical>) -> Size<i32, Logical> {
@@ -482,9 +528,20 @@ impl Mapped {
 
     /// Bounding box with popups relative to the surface origin, in compositor units.
     pub fn bbox_with_popups(&self) -> Rectangle<f64, Logical> {
-        let f = self.ui_scale();
-        let bbox = self.window.bbox_with_popups().to_f64();
-        Rectangle::new(bbox.loc.upscale(f), bbox.size.upscale(f))
+        let scales = self.popup_scales();
+        let upscale = |bbox: Rectangle<i32, Logical>, f: f64| {
+            let bbox = bbox.to_f64();
+            Rectangle::new(bbox.loc.upscale(f), bbox.size.upscale(f))
+        };
+
+        let mut bbox = upscale(self.window.bbox(), scales.window);
+        for (popup, _) in PopupManager::popups_for_surface(self.toplevel().wl_surface()) {
+            let surface_bbox = bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+            let mut popup_bbox = upscale(surface_bbox, scales.of(&popup));
+            popup_bbox.loc += self.geometry_loc() + scales.surface_offset(&popup);
+            bbox = bbox.merge(popup_bbox);
+        }
+        bbox
     }
 
     pub fn toplevel(&self) -> &ToplevelSurface {
@@ -506,11 +563,15 @@ impl Mapped {
             self.ignore_opacity_window_rule = false;
         }
 
-        let old_ui_scale = self.ui_scale();
+        let old_scales = self.popup_scales();
         self.rules = new_rules;
-        let new_ui_scale = self.ui_scale();
-        if old_ui_scale != new_ui_scale {
-            self.on_ui_scale_changed(old_ui_scale, new_ui_scale);
+        let new_scales = self.popup_scales();
+        if old_scales.window != new_scales.window {
+            self.on_ui_scale_changed(old_scales.window, new_scales.window);
+        } else if old_scales.popup != new_scales.popup {
+            if let Some((scale, transform)) = self.output_scale_transform.get() {
+                LayoutElement::set_preferred_scale_transform(self, scale, transform);
+            }
         }
 
         true
@@ -944,8 +1005,7 @@ impl LayoutElement for Mapped {
     }
 
     fn is_in_input_region(&self, point: Point<f64, Logical>) -> bool {
-        let surface_local = point.downscale(self.ui_scale()) + self.window.geometry().loc.to_f64();
-        self.window.is_in_input_region(&surface_local)
+        self.surface_under(point + self.geometry_loc()).is_some()
     }
 
     fn render_normal<R: NiriRenderer>(
@@ -1004,7 +1064,8 @@ impl LayoutElement for Mapped {
         }
 
         let surface = self.toplevel().wl_surface();
-        for (popup, offset) in PopupManager::popups_for_surface(surface) {
+        let scales = self.popup_scales();
+        for (popup, _) in PopupManager::popups_for_surface(surface) {
             let popup_rules = match popup {
                 PopupKind::Xdg(_) => self.rules.popups,
                 // IME popups aren't affected by rules for regular popups.
@@ -1018,8 +1079,9 @@ impl LayoutElement for Mapped {
 
             let surface = popup.wl_surface();
             let popup_geo = popup.geometry();
-            let f = self.ui_scale();
-            let surface_loc = location + (offset - popup.geometry().loc).to_f64().upscale(f);
+            let f = scales.of(&popup);
+            let offset = scales.offset(&popup);
+            let surface_loc = location + scales.surface_offset(&popup);
             let origin = surface_loc.to_physical_precise_round(scale);
 
             push_elements_from_surface_tree(
@@ -1041,10 +1103,7 @@ impl LayoutElement for Mapped {
                 },
             );
 
-            let geometry = Rectangle::new(
-                location + offset.to_f64().upscale(f),
-                popup_geo.size.to_f64().upscale(f),
-            );
+            let geometry = Rectangle::new(location + offset, popup_geo.size.to_f64().upscale(f));
             let surface_off = popup_geo.loc.upscale(-1).to_f64();
             let surface_anim_scale = Scale::from(1.);
             let mut effect = popup_rules.background_effect;
@@ -1052,7 +1111,7 @@ impl LayoutElement for Mapped {
             if effect.xray.is_none() {
                 effect.xray = Some(false);
             }
-            let xray_pos = xray_pos.offset(offset.to_f64());
+            let xray_pos = xray_pos.offset(offset);
             background_effect::render_for_tile(
                 ctx.as_gles(),
                 None,
@@ -1279,10 +1338,18 @@ impl LayoutElement for Mapped {
             }
         }
 
-        let scale = with_ui_scale(scale, ui_scale);
-        self.window.with_surfaces(|surface, data| {
-            send_scale_transform(surface, data, scale, transform);
-        });
+        let send = |surface: &WlSurface, ui_scale| {
+            let scale = with_ui_scale(scale, ui_scale);
+            with_surfaces_surface_tree(surface, |surface, data| {
+                send_scale_transform(surface, data, scale, transform);
+            });
+        };
+        let toplevel = self.toplevel().wl_surface();
+        send(toplevel, ui_scale);
+        let scales = self.popup_scales();
+        for (popup, _) in PopupManager::popups_for_surface(toplevel) {
+            send(popup.wl_surface(), scales.of(&popup));
+        }
     }
 
     fn has_ssd(&self) -> bool {

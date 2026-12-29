@@ -38,6 +38,7 @@ use crate::handlers::KdeDecorationsModeState;
 use crate::niri::ClientState;
 
 pub mod id;
+pub mod popup_scale;
 pub mod region;
 pub mod scale;
 pub mod signals;

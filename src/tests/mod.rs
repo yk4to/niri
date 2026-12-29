@@ -12,6 +12,7 @@ mod floating;
 mod fullscreen;
 mod layer_shell;
 mod pointer_warping;
+mod popup_scale;
 mod remove_output;
 mod subsurfaces;
 mod transactions;
