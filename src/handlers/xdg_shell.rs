@@ -1275,7 +1275,9 @@ impl State {
                         let popup_kind = PopupKind::Xdg(popup.clone());
                         if let Some(output) = self.output_for_popup(&popup_kind) {
                             let ui_scale = find_popup_root_surface(&popup_kind)
-                                .map_or(1., |root| self.niri.popup_scales_for_root(&root).popup);
+                                .map_or(1., |root| {
+                                    self.niri.popup_scales_for_root(&root).of(&popup_kind)
+                                });
                             let scale = with_ui_scale(output.current_scale(), ui_scale);
                             let transform = output.current_transform();
                             with_states(surface, |data| {

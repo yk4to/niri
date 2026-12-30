@@ -1222,6 +1222,7 @@ Other properties apply independently.
 
 `scale-factor` is relative to the output scale, like the window's own [`scale-factor`](#scale-factor), and replaces it for pop-ups.
 If unset, pop-ups are drawn at the window's scale.
+Pop-ups that can only flip vertically always are, because Chromium uses them for web content, like the list of a `<select>`, and would cut it off at a different scale.
 It has no effect in layer rules.
 
 > [!NOTE]

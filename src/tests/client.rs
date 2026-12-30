@@ -388,12 +388,13 @@ impl Client {
         self.state.window(surface)
     }
 
-    /// Creates a pop-up at a 1x1 anchor in `parent`, opening down-right, that may flip vertically.
+    /// Creates a pop-up at a 1x1 anchor in `parent`, opening down-right.
     pub fn create_popup(
         &mut self,
         parent: &XdgSurface,
         anchor: (i32, i32),
         size: (i32, i32),
+        adjustment: ConstraintAdjustment,
     ) -> &mut Popup {
         let state = &mut self.state;
         let surface = state
@@ -407,7 +408,7 @@ impl Client {
         positioner.set_anchor_rect(anchor.0, anchor.1, 1, 1);
         positioner.set_anchor(Anchor::TopLeft);
         positioner.set_gravity(Gravity::BottomRight);
-        positioner.set_constraint_adjustment(ConstraintAdjustment::FlipY);
+        positioner.set_constraint_adjustment(adjustment);
 
         let xdg_surface = wm_base.get_xdg_surface(&surface, &self.qh, ());
         let xdg_popup = xdg_surface.get_popup(Some(parent), &positioner, &self.qh, ());

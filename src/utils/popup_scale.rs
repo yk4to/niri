@@ -1,4 +1,5 @@
 use smithay::desktop::PopupKind;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner::ConstraintAdjustment;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point};
 use smithay::wayland::compositor::{get_role, with_states};
@@ -29,7 +30,7 @@ impl PopupScales {
     /// Scale that `popup` is drawn at.
     pub fn of(&self, popup: &PopupKind) -> f64 {
         match popup {
-            PopupKind::Xdg(_) => self.popup,
+            PopupKind::Xdg(popup) => self.of_surface(popup.wl_surface()),
             // IME popups aren't affected by rules for regular popups.
             PopupKind::InputMethod(_) => self.window,
         }
@@ -37,9 +38,14 @@ impl PopupScales {
 
     /// Scale that the parent of `popup` is drawn at.
     pub fn of_parent(&self, popup: &PopupKind) -> f64 {
-        match parent_surface(popup) {
-            Some(parent) if is_xdg_popup(&parent) => self.popup,
-            _ => self.window,
+        parent_surface(popup).map_or(self.window, |parent| self.of_surface(&parent))
+    }
+
+    fn of_surface(&self, surface: &WlSurface) -> f64 {
+        if is_xdg_popup(surface) && !is_web_content(surface) {
+            self.popup
+        } else {
+            self.window
         }
     }
 
@@ -62,10 +68,9 @@ impl PopupScales {
                 (loc, parent)
             });
 
-            let scale = match &parent {
-                Some(parent) if is_xdg_popup(parent) => self.popup,
-                _ => self.window,
-            };
+            let scale = parent
+                .as_ref()
+                .map_or(self.window, |parent| self.of_surface(parent));
             offset += loc.to_f64().upscale(scale);
             surface = parent;
         }
@@ -87,7 +92,7 @@ impl PopupScales {
     /// Location of the surface of `popup` relative to the window geometry, in compositor units.
     pub fn surface_offset(&self, popup: &PopupKind) -> Point<f64, Logical> {
         let scale = match popup {
-            PopupKind::Xdg(_) => self.popup,
+            PopupKind::Xdg(_) => self.of(popup),
             // Smithay returns the location of the parent here.
             PopupKind::InputMethod(_) => self.of_parent(popup),
         };
@@ -104,4 +109,16 @@ fn parent_surface(popup: &PopupKind) -> Option<WlSurface> {
 
 fn is_xdg_popup(surface: &WlSurface) -> bool {
     get_role(surface) == Some(XDG_POPUP_ROLE)
+}
+
+/// Whether this is Chromium's pop-up for web content, which is cut off at a scale of its own.
+fn is_web_content(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        let role = states.data_map.get::<XdgPopupSurfaceData>().unwrap();
+        let role = role.lock().unwrap();
+        let state = role
+            .server_pending
+            .unwrap_or_else(|| role.current_server_state());
+        state.positioner.constraint_adjustment == ConstraintAdjustment::FlipY
+    })
 }

@@ -1,4 +1,5 @@
 use niri_config::Config;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::ConstraintAdjustment;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 use smithay::utils::{Logical, Point};
 
@@ -30,7 +31,7 @@ fn set_up(rule: &str) -> (Fixture, ClientId, XdgSurface) {
     (f, id, xdg_surface)
 }
 
-/// Opens a pop-up and returns the geometry niri configured.
+/// Opens a pop-up like a native menu and returns the geometry niri configured.
 fn open(
     f: &mut Fixture,
     id: ClientId,
@@ -38,9 +39,32 @@ fn open(
     anchor: (i32, i32),
     size: (i32, i32),
 ) -> (XdgSurface, (i32, i32, i32, i32)) {
+    let adjustment = ConstraintAdjustment::SlideX | ConstraintAdjustment::FlipY;
+    open_with(f, id, parent, anchor, size, adjustment)
+}
+
+/// Opens a pop-up like the list of a `<select>` in Chromium.
+fn open_web(
+    f: &mut Fixture,
+    id: ClientId,
+    parent: &XdgSurface,
+    anchor: (i32, i32),
+    size: (i32, i32),
+) -> (XdgSurface, (i32, i32, i32, i32)) {
+    open_with(f, id, parent, anchor, size, ConstraintAdjustment::FlipY)
+}
+
+fn open_with(
+    f: &mut Fixture,
+    id: ClientId,
+    parent: &XdgSurface,
+    anchor: (i32, i32),
+    size: (i32, i32),
+    adjustment: ConstraintAdjustment,
+) -> (XdgSurface, (i32, i32, i32, i32)) {
     let xdg_surface = f
         .client(id)
-        .create_popup(parent, anchor, size)
+        .create_popup(parent, anchor, size, adjustment)
         .xdg_surface
         .clone();
     f.double_roundtrip(id);
@@ -136,4 +160,36 @@ fn popup_scale_can_undo_window_scale() {
     let (on_popup, local) = hit(&mut f, (70., 80.));
     assert!(on_popup);
     assert_close(local, (20., 30.));
+}
+
+#[test]
+fn web_content_popup_keeps_window_scale() {
+    let (mut f, id, window) = set_up("popups { scale-factor 0.5; }");
+    let (_, geo) = open_web(&mut f, id, &window, (100, 100), (200, 100));
+    assert_eq!(geo, (100, 100, 200, 100));
+
+    let (on_popup, local) = hit(&mut f, (290., 190.));
+    assert!(on_popup);
+    assert_close(local, (190., 90.));
+}
+
+#[test]
+fn flipped_web_content_popup_ends_at_anchor() {
+    let (mut f, id, window) = set_up("popups { scale-factor 0.5; }");
+    let (_, geo) = open_web(&mut f, id, &window, (100, 580), (200, 100));
+
+    let bottom = geo.1 + 100;
+    assert!((580..=581).contains(&bottom), "bottom edge at {bottom}");
+    assert!(hit(&mut f, (110., 490.)).0);
+}
+
+#[test]
+fn menu_in_web_content_popup_uses_window_units() {
+    let (mut f, id, window) = set_up("popups { scale-factor 0.5; }");
+    let (list, _) = open_web(&mut f, id, &window, (100, 100), (200, 100));
+    open(&mut f, id, &list, (200, 40), (100, 100));
+
+    let (on_popup, local) = hit(&mut f, (310., 150.));
+    assert!(on_popup);
+    assert_close(local, (20., 20.));
 }
