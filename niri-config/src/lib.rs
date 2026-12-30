@@ -1896,6 +1896,7 @@ mod tests {
                     position: Top,
                     gaps_between_tabs: 0.0,
                     corner_radius: 0.0,
+                    corner_radius_exponent: 2.0,
                     active_color: None,
                     inactive_color: None,
                     urgent_color: None,
@@ -2367,6 +2368,7 @@ mod tests {
                         inactive_color: None,
                     },
                     tab_indicator: TabIndicatorRule {
+                        corner_radius_exponent: None,
                         active_color: Some(
                             Color {
                                 r: 1.0,
@@ -2385,6 +2387,7 @@ mod tests {
                     opacity: None,
                     scale_factor: None,
                     geometry_corner_radius: None,
+                    geometry_corner_radius_exponent: None,
                     clip_to_geometry: None,
                     keep_aspect_ratio: None,
                     baba_is_float: None,
@@ -2425,6 +2428,7 @@ mod tests {
                     popups: PopupsRule {
                         opacity: None,
                         geometry_corner_radius: None,
+                        geometry_corner_radius_exponent: None,
                         background_effect: BackgroundEffectRule {
                             xray: None,
                             blur: None,
@@ -2468,6 +2472,7 @@ mod tests {
                         inactive_color: None,
                     },
                     geometry_corner_radius: None,
+                    geometry_corner_radius_exponent: None,
                     place_within_backdrop: None,
                     focus_on_type_in_overview: None,
                     baba_is_float: None,
@@ -2480,6 +2485,7 @@ mod tests {
                     popups: PopupsRule {
                         opacity: None,
                         geometry_corner_radius: None,
+                        geometry_corner_radius_exponent: None,
                         background_effect: BackgroundEffectRule {
                             xray: None,
                             blur: None,
