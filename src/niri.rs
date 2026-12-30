@@ -176,6 +176,7 @@ use crate::render_helpers::renderer::NiriRenderer;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
+use crate::render_helpers::ui_scaled_surface::UiScaledSurfaceRenderElement;
 use crate::render_helpers::xray::{Xray, XrayPos};
 use crate::render_helpers::{
     encompassing_geo, render_to_encompassing_texture, render_to_shm, render_to_texture,
@@ -197,7 +198,7 @@ use crate::utils::xwayland::satellite::Satellite;
 use crate::utils::{
     center, center_f64, get_monotonic_time, ipc_transform_to_smithay, is_mapped, logical_output,
     make_screenshot_path, output_matches_name, output_size, panel_orientation,
-    send_scale_transform, winit_scale, write_png_rgba8, xwayland,
+    send_scale_transform, winit_scale, with_ui_scale, write_png_rgba8, xwayland,
 };
 use crate::window::mapped::{MappedId, WindowCastRenderElements};
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
@@ -527,6 +528,8 @@ impl PointerVisibility {
 pub struct DndIcon {
     pub surface: WlSurface,
     pub offset: Point<i32, Logical>,
+    /// `scale-factor` of the window the drag started from, so the icon matches its contents.
+    pub ui_scale: f64,
 }
 
 pub struct OutputState {
@@ -4012,15 +4015,21 @@ impl Niri {
 
         let mapped_hit_data = |(mapped, hit): (&Mapped, HitType)| {
             let window = &mapped.window;
+            let f = mapped.ui_scale();
             let surface_and_pos = if let HitType::Input { win_pos } = hit {
                 let win_pos_within_output = win_pos;
                 window
                     .surface_under(
-                        pos_within_output - win_pos_within_output,
+                        (pos_within_output - win_pos_within_output).downscale(f),
                         WindowSurfaceType::ALL,
                     )
                     .map(|(s, pos_within_window)| {
-                        (s, pos_within_window.to_f64() + win_pos_within_output)
+                        // Pick a focus origin so that (pointer - origin) is in client units.
+                        let origin = pos_within_window.to_f64().upscale(f) + win_pos_within_output;
+                        (
+                            s,
+                            pos_within_output - (pos_within_output - origin).downscale(f),
+                        )
                     })
             } else {
                 None
@@ -4274,6 +4283,18 @@ impl Niri {
             .find(|output| output_matches_name(output, target))
     }
 
+    /// `scale-factor` rule of the window whose root surface is `root`, or 1 if none.
+    pub fn ui_scale_for_root(&self, root: &WlSurface) -> f64 {
+        self.layout
+            .find_window_and_output(root)
+            .map_or(1., |(mapped, _)| mapped.ui_scale())
+    }
+
+    /// `scale-factor` rule of the window that `surface` belongs to, or 1 if none.
+    pub fn ui_scale_for_surface(&self, surface: &WlSurface) -> f64 {
+        self.ui_scale_for_root(&self.find_root_shell_surface(surface))
+    }
+
     pub fn output_for_root(&self, root: &WlSurface) -> Option<&Output> {
         // Check the main layout.
         let win_out = self.layout.find_window_and_output(root);
@@ -4401,8 +4422,10 @@ impl Niri {
         }
 
         if let Some(dnd_icon) = self.dnd_icon.as_ref() {
-            let pointer_pos =
-                (pointer_pos + dnd_icon.offset.to_f64()).to_physical_precise_round(output_scale);
+            // The icon comes in its client's units, like the window it was dragged from.
+            let ui_scale = dnd_icon.ui_scale;
+            let pointer_pos = (pointer_pos + dnd_icon.offset.to_f64().upscale(ui_scale))
+                .to_physical_precise_round(output_scale);
             push_elements_from_surface_tree(
                 renderer,
                 &dnd_icon.surface,
@@ -4410,7 +4433,19 @@ impl Niri {
                 output_scale,
                 1.,
                 Kind::ScanoutCandidate,
-                &mut |elem| push(elem.into()),
+                &mut |elem| {
+                    if ui_scale == 1. {
+                        push(elem.into());
+                    } else {
+                        let elem = UiScaledSurfaceRenderElement::from_surface(
+                            elem,
+                            pointer_pos,
+                            output_scale,
+                            ui_scale,
+                        );
+                        push(elem.into());
+                    }
+                },
             );
         }
     }
@@ -4538,18 +4573,23 @@ impl Niri {
                     // Compute DnD icon surface overlap.
                     if let Some(dnd_icon) = &self.dnd_icon {
                         let surface = &dnd_icon.surface;
+                        let ui_scale = dnd_icon.ui_scale;
 
                         // Rounding matching render_pointer().
-                        let surface_pos = (pointer_pos - geo.loc + dnd_icon.offset.to_f64())
-                            .to_physical_precise_round(output_scale)
-                            .to_logical(output_scale)
+                        let surface_pos = (pointer_pos - geo.loc
+                            + dnd_icon.offset.to_f64().upscale(ui_scale))
+                        .to_physical_precise_round(output_scale)
+                        .to_logical(output_scale)
                             + geo.loc;
-                        let mut bbox = bbox_from_surface_tree(surface, (0, 0)).to_f64();
+                        let mut bbox = bbox_from_surface_tree(surface, (0, 0))
+                            .to_f64()
+                            .upscale(ui_scale);
                         bbox.loc += surface_pos;
 
                         if let Some(mut overlap) = geo.intersection(bbox) {
                             overlaps = true;
                             overlap.loc -= surface_pos;
+                            overlap = overlap.downscale(ui_scale);
                             dnd_scale =
                                 f64::max(dnd_scale, output.current_scale().fractional_scale());
                             // FIXME: using the largest overlapping or "primary" output transform
@@ -4580,7 +4620,10 @@ impl Niri {
                         send_scale_transform(
                             surface,
                             data,
-                            output::Scale::Fractional(dnd_scale),
+                            with_ui_scale(
+                                output::Scale::Fractional(dnd_scale),
+                                self.dnd_icon.as_ref().map_or(1., |icon| icon.ui_scale),
+                            ),
                             dnd_transform,
                         );
                     });
@@ -4611,18 +4654,23 @@ impl Niri {
                     // There's no cursor surface, but there might be a DnD icon.
                     if let Some(dnd_icon) = &self.dnd_icon {
                         let surface = &dnd_icon.surface;
+                        let ui_scale = dnd_icon.ui_scale;
 
                         // Rounding matching render_pointer().
-                        let surface_pos = (pointer_pos - geo.loc + dnd_icon.offset.to_f64())
-                            .to_physical_precise_round(output_scale)
-                            .to_logical(output_scale)
+                        let surface_pos = (pointer_pos - geo.loc
+                            + dnd_icon.offset.to_f64().upscale(ui_scale))
+                        .to_physical_precise_round(output_scale)
+                        .to_logical(output_scale)
                             + geo.loc;
-                        let mut bbox = bbox_from_surface_tree(surface, (0, 0)).to_f64();
+                        let mut bbox = bbox_from_surface_tree(surface, (0, 0))
+                            .to_f64()
+                            .upscale(ui_scale);
                         bbox.loc += surface_pos;
 
                         if let Some(mut overlap) = geo.intersection(bbox) {
                             overlaps = true;
                             overlap.loc -= surface_pos;
+                            overlap = overlap.downscale(ui_scale);
                             dnd_scale = f64::max(dnd_scale, output_scale);
                             // FIXME: using the largest overlapping or "primary" output transform
                             // would make more sense here.
@@ -4663,7 +4711,7 @@ impl Niri {
                         send_scale_transform(
                             surface,
                             data,
-                            output::Scale::Fractional(dnd_scale),
+                            with_ui_scale(output::Scale::Fractional(dnd_scale), dnd_icon.ui_scale),
                             dnd_transform,
                         );
                     });
@@ -7096,7 +7144,7 @@ impl Niri {
         };
         mapped.render(
             ctx,
-            mapped.window.geometry().loc.to_f64(),
+            mapped.geometry_loc(),
             scale,
             alpha,
             XrayPos::default(),
@@ -8168,6 +8216,7 @@ fn scale_relocate_crop<E: Element>(
 niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        WaylandUiScaled = UiScaledSurfaceRenderElement<R>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
     }
 }

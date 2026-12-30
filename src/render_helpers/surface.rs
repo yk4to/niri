@@ -71,7 +71,7 @@ pub fn render_snapshot_from_surface_tree(
                     buffer,
                     location,
                     src: Some(view.src),
-                    dst: Some(view.dst),
+                    dst: Some(view.dst.to_f64()),
                 };
 
                 storage.push(baked);

@@ -16,13 +16,13 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::input::{InputEvent, TabletToolDescriptor};
 use smithay::backend::renderer::utils::with_renderer_surface_state;
-use smithay::desktop::{PopupKind, PopupManager};
+use smithay::desktop::{find_popup_root_surface, PopupKind, PopupManager};
 use smithay::input::dnd::{self, DnDGrab, DndGrabHandler, DndTarget};
 use smithay::input::pointer::{
     self, CursorIcon, CursorImageStatus, Focus, PointerGrab, PointerHandle,
 };
 use smithay::input::tablet::TabletSeatHandler;
-use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
+use smithay::input::{keyboard, touch, Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
@@ -77,6 +77,8 @@ use smithay::wayland::xdg_activation::{
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
 use crate::input::has_bind_shadowing_xx_hotkey;
+use crate::input::touch_down_grab::UiScaleTouchDownGrab;
+use crate::input::ui_scale::surface_origin;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
 use crate::niri::{ClientState, DndIcon, LockState, NewClient, State};
@@ -89,7 +91,7 @@ use crate::protocols::mutter_x11_interop::MutterX11InteropHandler;
 use crate::protocols::output_management::{OutputManagementHandler, OutputManagementManagerState};
 use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyManagerState};
 use crate::protocols::xx_hotkey::{XxHotkeyHandler, XxHotkeyManagerState};
-use crate::utils::{output_size, send_scale_transform};
+use crate::utils::{output_size, send_scale_transform, with_ui_scale};
 
 pub const XDG_ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -128,7 +130,22 @@ impl SeatHandler for State {
         &mut self,
         start_data: pointer::GrabStartData<Self>,
     ) -> impl pointer::PointerGrab<Self> {
-        ClickGrab::new(start_data)
+        let ui_scale = start_data
+            .focus
+            .as_ref()
+            .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
+        ClickGrab::new(start_data, ui_scale)
+    }
+
+    fn touch_down_grab(
+        &mut self,
+        start_data: touch::GrabStartData<Self>,
+    ) -> impl touch::TouchGrab<Self> {
+        let ui_scale = start_data
+            .focus
+            .as_ref()
+            .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
+        UiScaleTouchDownGrab::new(start_data, ui_scale)
     }
 }
 
@@ -182,6 +199,11 @@ impl PointerConstraintsHandler for State {
         if surface_under_pointer != surface {
             return;
         }
+
+        // The hint is in client units.
+        let ui_scale = self.niri.ui_scale_for_surface(surface);
+        let origin = surface_origin(pointer.current_location(), origin, ui_scale);
+        let location = location.upscale(ui_scale);
 
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
@@ -286,7 +308,11 @@ impl PointerWarpHandler for State {
         let Some((_, focused_origin)) = focus.filter(|(focus, _)| *focus == focused) else {
             return;
         };
-        let target = focused_origin - focused_offset + target_offset + pos;
+
+        // Surface offsets and pos are in client units.
+        let ui_scale = self.niri.ui_scale_for_surface(&focused);
+        let focused_origin = surface_origin(ref_loc, focused_origin, ui_scale);
+        let target = focused_origin + (target_offset - focused_offset + pos).upscale(ui_scale);
 
         let under = self.niri.contents_under(target);
         let target_surface = under.surface.as_ref().map(|(surface, _)| surface);
@@ -306,7 +332,7 @@ impl PointerWarpHandler for State {
                         return false;
                     };
 
-                    let local = (target - focused_origin).to_i32_round();
+                    let local = (target - focused_origin).downscale(ui_scale).to_i32_round();
                     confine.region().is_none_or(|region| region.contains(local))
                 }
             }
@@ -361,7 +387,10 @@ impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: PopupSurface) {
         let popup = PopupKind::InputMethod(surface);
         if let Some(output) = self.output_for_popup(&popup) {
-            let scale = output.current_scale();
+            // The popup is drawn with its window's `scale-factor`, so render it at that scale.
+            let ui_scale = find_popup_root_surface(&popup)
+                .map_or(1., |root| self.niri.ui_scale_for_root(&root));
+            let scale = with_ui_scale(output.current_scale(), ui_scale);
             let transform = output.current_transform();
             let wl_surface = popup.wl_surface();
             with_states(wl_surface, |data| {
@@ -468,9 +497,25 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         type_: dnd::GrabType,
     ) {
+        // The surface the drag started from, to draw the icon at its window's scale-factor.
+        let origin = match type_ {
+            dnd::GrabType::Pointer => seat
+                .get_pointer()
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|data| data.focus)
+                .map(|(surface, _)| surface),
+            dnd::GrabType::Touch => seat
+                .get_touch()
+                .and_then(|touch| touch.grab_start_data())
+                .and_then(|data| data.focus)
+                .map(|(surface, _)| surface),
+        };
+        let ui_scale = origin.map_or(1., |surface| self.niri.ui_scale_for_surface(&surface));
+
         self.niri.dnd_icon = icon.map(|surface| DndIcon {
             surface,
             offset: Point::new(0, 0),
+            ui_scale,
         });
 
         match type_ {

@@ -77,7 +77,9 @@ pub mod scroll_swipe_gesture;
 pub mod scroll_tracker;
 pub mod spatial_movement_grab;
 pub mod swipe_tracker;
+pub mod touch_down_grab;
 pub mod touch_overview_grab;
+pub mod ui_scale;
 
 use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
 
@@ -3076,6 +3078,25 @@ impl State {
         ))
     }
 
+    /// Relative motion in the units of the client that owns `surface`.
+    ///
+    /// relative-pointer deltas are in surface-local units, which differ from compositor units
+    /// for windows with a `scale-factor` rule.
+    fn relative_motion_event(
+        &self,
+        surface: Option<&WlSurface>,
+        delta: Point<f64, Logical>,
+        delta_unaccel: Point<f64, Logical>,
+        time: InputTime,
+    ) -> RelativeMotionEvent {
+        let ui_scale = surface.map_or(1., |surface| self.niri.ui_scale_for_surface(surface));
+        RelativeMotionEvent {
+            delta: delta.downscale(ui_scale),
+            delta_unaccel: delta_unaccel.downscale(ui_scale),
+            time,
+        }
+    }
+
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         let was_inside_hot_corner = self.niri.pointer_inside_hot_corner;
         // Any of the early returns here mean that the pointer is not inside the hot corner.
@@ -3135,15 +3156,13 @@ impl State {
 
             // If the pointer is locked, only send relative motion.
             if pointer_locked {
-                pointer.relative_motion(
-                    self,
-                    Some(under.clone()),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        time: event.time(),
-                    },
+                let relative = self.relative_motion_event(
+                    Some(&under.0),
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
                 );
+                pointer.relative_motion(self, Some(under.clone()), &relative);
 
                 pointer.frame(self);
 
@@ -3241,22 +3260,26 @@ impl State {
 
             // Prevent the pointer from leaving the confine region, if any.
             if let Some(region) = region {
-                let new_pos_within_surface = new_pos - focus_surface.1;
+                // Use the offset computed for new_pos: with a `scale-factor` window rule, the
+                // offset depends on the pointer position.
+                let surface_loc = under
+                    .surface
+                    .as_ref()
+                    .map_or(focus_surface.1, |(_, loc)| *loc);
+                let new_pos_within_surface = new_pos - surface_loc;
                 if !region.contains(new_pos_within_surface.to_i32_round()) {
                     prevent = true;
                 }
             }
 
             if prevent {
-                pointer.relative_motion(
-                    self,
-                    Some(focus_surface),
-                    &RelativeMotionEvent {
-                        delta: event.delta(),
-                        delta_unaccel: event.delta_unaccel(),
-                        time: event.time(),
-                    },
+                let relative = self.relative_motion_event(
+                    Some(&focus_surface.0),
+                    event.delta(),
+                    event.delta_unaccel(),
+                    event.time(),
                 );
+                pointer.relative_motion(self, Some(focus_surface), &relative);
 
                 pointer.frame(self);
 
@@ -3280,15 +3303,13 @@ impl State {
             },
         );
 
-        pointer.relative_motion(
-            self,
-            under.surface,
-            &RelativeMotionEvent {
-                delta: event.delta(),
-                delta_unaccel: event.delta_unaccel(),
-                time: event.time(),
-            },
+        let relative = self.relative_motion_event(
+            under.surface.as_ref().map(|(surface, _)| surface),
+            event.delta(),
+            event.delta_unaccel(),
+            event.time(),
         );
+        pointer.relative_motion(self, under.surface, &relative);
 
         pointer.frame(self);
 
