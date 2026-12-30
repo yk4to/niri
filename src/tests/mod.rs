@@ -7,11 +7,13 @@ mod test_input_backend;
 
 mod animations;
 mod binds;
+mod color_management;
 mod floating;
 mod fullscreen;
 mod layer_shell;
 mod pointer_warping;
 mod remove_output;
+mod subsurfaces;
 mod transactions;
 mod virtual_output;
 mod virtual_pointer;

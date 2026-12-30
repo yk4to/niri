@@ -381,9 +381,10 @@ impl Thumbnail {
         let clip = move |elem| match elem {
             LayoutElementRenderElement::Wayland(elem) => {
                 if let Some(shader) = clip_shader.clone() {
-                    if ClippedSurfaceRenderElement::will_clip(&elem, s, geo, radius) {
+                    if ClippedSurfaceRenderElement::will_clip(elem.inner(), s, geo, radius) {
+                        let content = elem.content();
                         let elem = ClippedSurfaceRenderElement::new(
-                            elem,
+                            elem.into_inner(),
                             s,
                             geo,
                             shader.clone(),
@@ -392,6 +393,7 @@ impl Thumbnail {
                                 .rules()
                                 .geometry_corner_radius_exponent
                                 .unwrap_or(DEFAULT_CORNER_RADIUS_EXPONENT),
+                            content,
                         );
                         return ThumbnailRenderElement::ClippedSurface(elem);
                     }

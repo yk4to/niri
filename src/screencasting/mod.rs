@@ -18,6 +18,7 @@ use zbus::object_server::SignalEmitter;
 use crate::dbus::mutter_screen_cast::{self, CursorMode, ScreenCastToNiri, StreamTargetId};
 use crate::niri::{CastTarget, Niri, OutputRenderElements, PointerRenderElements, State};
 use crate::niri_render_elements;
+use crate::render_helpers::blend::set_sdr_capture_blend;
 use crate::render_helpers::{RenderCtx, RenderTarget};
 use crate::utils::{get_monotonic_time, CastSessionId, CastStreamId};
 use crate::window::mapped::{MappedId, WindowCastRenderElements};
@@ -225,6 +226,10 @@ impl State {
                     }
                 }
 
+                set_sdr_capture_blend(
+                    renderer,
+                    self.niri.output_capture_reference_luminance(output),
+                );
                 let ctx = RenderCtx {
                     renderer,
                     target: RenderTarget::Screencast,
@@ -528,6 +533,7 @@ impl Niri {
         target_presentation_time: Duration,
     ) {
         let _span = tracy_client::span!("Niri::render_for_screen_cast");
+        set_sdr_capture_blend(renderer, self.output_capture_reference_luminance(output));
 
         let weak = output.downgrade();
         let size = output.current_mode().unwrap().size;
@@ -616,6 +622,7 @@ impl Niri {
         target_presentation_time: Duration,
     ) {
         let _span = tracy_client::span!("Niri::render_windows_for_screen_cast");
+        set_sdr_capture_blend(renderer, self.output_capture_reference_luminance(output));
 
         let scale = Scale::from(output.current_scale().fractional_scale());
 

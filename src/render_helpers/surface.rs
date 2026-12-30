@@ -5,8 +5,10 @@ use smithay::backend::renderer::utils::{import_surface, RendererSurfaceStateUser
 use smithay::backend::renderer::{ImportAll, Renderer};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Scale};
+use smithay::wayland::color::management::ColorManagementSurfaceCachedState;
 use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
 
+use super::blend::{BlendSurfaceRenderElement, ContentColor};
 use super::texture::TextureBuffer;
 use super::BakedBuffer;
 
@@ -29,8 +31,8 @@ pub fn render_snapshot_from_surface_tree(
             if let Some(data) = data {
                 let data = &*data.lock().unwrap();
 
-                if let Some(view) = data.view() {
-                    location += view.offset.to_f64();
+                if let Some(offset) = data.children_offset(states) {
+                    location += offset.to_f64();
                     TraversalAction::DoChildren(location)
                 } else {
                     TraversalAction::SkipChildren
@@ -89,7 +91,7 @@ pub fn push_elements_from_surface_tree<R>(
     scale: Scale<f64>,
     alpha: f32,
     kind: Kind,
-    push: &mut dyn FnMut(WaylandSurfaceRenderElement<R>),
+    push: &mut dyn FnMut(BlendSurfaceRenderElement<R>),
 ) where
     R: Renderer + ImportAll,
     R::TextureId: Clone + 'static,
@@ -106,8 +108,8 @@ pub fn push_elements_from_surface_tree<R>(
             let data = states.data_map.get::<RendererSurfaceStateUserData>();
 
             if let Some(data) = data {
-                if let Some(view) = data.lock().unwrap().view() {
-                    location += view.offset.to_f64().to_physical(scale);
+                if let Some(offset) = data.lock().unwrap().children_offset(states) {
+                    location += offset.to_f64().to_physical(scale);
                     TraversalAction::DoChildren(location)
                 } else {
                     TraversalAction::SkipChildren
@@ -129,10 +131,21 @@ pub fn push_elements_from_surface_tree<R>(
                 };
 
                 if has_view {
+                    // Content carrying an HDR image description is already encoded in the
+                    // output blend space and must not be re-encoded when composited;
+                    // Windows-scRGB content instead needs the dedicated absolute encode.
+                    let content = ContentColor::from_description(
+                        states
+                            .cached_state
+                            .get::<ColorManagementSurfaceCachedState>()
+                            .current()
+                            .description,
+                    );
+
                     match WaylandSurfaceRenderElement::from_surface(
                         renderer, surface, states, location, alpha, kind,
                     ) {
-                        Ok(Some(surface)) => push(surface),
+                        Ok(Some(surface)) => push(BlendSurfaceRenderElement::new(surface, content)),
                         Ok(None) => {} // surface is not mapped
                         Err(err) => {
                             warn!("failed to import surface: {}", err);
