@@ -8,6 +8,7 @@ use smithay::backend::renderer::element::{Element, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::utils::{Logical, Point, Rectangle, Scale, Size};
 
+use super::floating::Corner;
 use super::focus_ring::{FocusRing, FocusRingRenderElement};
 use super::opening_window::{OpenAnimation, OpeningWindowRenderElement};
 use super::shadow::Shadow;
@@ -74,6 +75,11 @@ pub struct Tile<W: LayoutElement> {
     /// This is generally the last position the tile had when it was floating. It can be unknown if
     /// the window starts out in the tiling layout.
     pub(super) floating_pos: Option<Point<f64, SizeFrac>>,
+
+    /// The corner that the tile sits in with the `snap-to-corners` window rule.
+    ///
+    /// Can be unknown until the tile is floating.
+    pub(super) floating_corner: Option<Corner>,
 
     /// Currently selected preset width index when this tile is floating.
     pub(super) floating_preset_width_idx: Option<usize>,
@@ -203,6 +209,7 @@ impl<W: LayoutElement> Tile<W> {
             restore_to_floating: false,
             floating_window_size: None,
             floating_pos: None,
+            floating_corner: None,
             floating_preset_width_idx: None,
             floating_preset_height_idx: None,
             open_animation: None,
@@ -614,6 +621,27 @@ impl<W: LayoutElement> Tile<W> {
     ) {
         self.animate_move_x_from_with_config(from.x, config);
         self.animate_move_y_from_with_config(from.y, config);
+    }
+
+    /// Like `animate_move_from()`, carrying on with the given velocity in logical pixels per
+    /// second.
+    pub fn animate_move_from_with_velocity(
+        &mut self,
+        from: Point<f64, Logical>,
+        velocity: Point<f64, Logical>,
+    ) {
+        self.animate_move_from(from);
+
+        for (move_, velocity) in [
+            (&mut self.move_x_animation, velocity.x),
+            (&mut self.move_y_animation, velocity.y),
+        ] {
+            let Some(move_) = move_ else { continue };
+            // The animation runs from 1 to 0, so a velocity can't be expressed without a distance.
+            if move_.from.abs() >= 1. {
+                move_.anim = move_.anim.restarted(1., 0., velocity / move_.from);
+            }
+        }
     }
 
     pub fn animate_move_x_from(&mut self, from: f64) {

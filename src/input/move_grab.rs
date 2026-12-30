@@ -18,8 +18,10 @@ use smithay::input::{tablet, SeatHandler};
 use smithay::output::Output;
 use smithay::utils::{IsAlive, Logical, Point, SERIAL_COUNTER};
 
+use crate::input::swipe_tracker::SwipeTracker;
 use crate::input::AnyStartData;
 use crate::niri::State;
+use crate::utils::get_monotonic_time;
 
 pub struct MoveGrab {
     start_data: AnyStartData<State>,
@@ -35,6 +37,10 @@ pub struct MoveGrab {
     new_location: Point<f64, Logical>,
     event_timestamp: Option<Duration>,
     relative_delta: Option<Point<f64, Logical>>,
+
+    // Velocity of the move along each axis.
+    tracker_x: SwipeTracker,
+    tracker_y: SwipeTracker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +74,8 @@ impl MoveGrab {
             new_location: location,
             event_timestamp: None,
             relative_delta: None,
+            tracker_x: SwipeTracker::new(),
+            tracker_y: SwipeTracker::new(),
         })
     }
 
@@ -100,7 +108,15 @@ impl MoveGrab {
 
                 layout.activate_window(&self.window);
             }
-            GestureState::Move => layout.interactive_move_end(&self.window),
+            GestureState::Move => {
+                // Take into account any idle time between the last event and now.
+                let now = get_monotonic_time();
+                self.tracker_x.push(0., now);
+                self.tracker_y.push(0., now);
+
+                let velocity = Point::from((self.tracker_x.velocity(), self.tracker_y.velocity()));
+                layout.interactive_move_end_with_velocity(&self.window, velocity);
+            }
             GestureState::ViewOffset => {
                 layout.view_offset_gesture_end(Some(false));
             }
@@ -226,6 +242,9 @@ impl MoveGrab {
                     return true;
                 };
                 let output = output.clone();
+
+                self.tracker_x.push(delta.x, timestamp);
+                self.tracker_y.push(delta.y, timestamp);
 
                 // Interactive move always uses absolute delta since the window must remain pinned
                 // to the cursor even when it's clamped to monitor bounds.

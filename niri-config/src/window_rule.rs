@@ -87,6 +87,8 @@ pub struct WindowRule {
     #[knuffel(child, unwrap(argument))]
     pub remember_floating_position: Option<bool>,
     #[knuffel(child, unwrap(argument))]
+    pub snap_to_corners: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
     pub sticky: Option<bool>,
     #[knuffel(child, unwrap(argument))]
     pub scroll_factor: Option<FloatOrInt<0, 100>>,

@@ -17,6 +17,7 @@ use super::*;
 
 mod animations;
 mod fullscreen;
+mod snap_to_corners;
 
 impl<W: LayoutElement> Default for Layout<W> {
     fn default() -> Self {
@@ -351,12 +352,14 @@ prop_compose! {
         focus_ring in arbitrary_focus_ring(),
         border in arbitrary_border(),
         keep_aspect_ratio in prop::option::of(any::<bool>()),
+        snap_to_corners in prop::option::of(any::<bool>()),
         sticky in prop::option::of(any::<bool>()),
     ) -> ResolvedWindowRules {
         ResolvedWindowRules {
             focus_ring,
             border,
             keep_aspect_ratio,
+            snap_to_corners,
             sticky,
             ..ResolvedWindowRules::default()
         }

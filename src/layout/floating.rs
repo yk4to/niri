@@ -77,6 +77,36 @@ niri_render_elements! {
     }
 }
 
+/// Corner of the working area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Corner {
+    pub right: bool,
+    pub bottom: bool,
+}
+
+impl Corner {
+    /// Where windows that snap to corners go when there is nothing else to go by.
+    const DEFAULT: Self = Self {
+        right: true,
+        bottom: true,
+    };
+
+    pub fn nearest(area: Rectangle<f64, Logical>, center: Point<f64, Logical>) -> Self {
+        Self {
+            right: center.x > area.loc.x + area.size.w / 2.,
+            bottom: center.y > area.loc.y + area.size.h / 2.,
+        }
+    }
+}
+
+/// Corner that a tile is held in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Snap {
+    corner: Corner,
+    /// Distance from the edges of the working area.
+    margin: f64,
+}
+
 /// Extra per-tile data.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Data {
@@ -93,6 +123,9 @@ struct Data {
 
     /// Working area used for conversions.
     working_area: Rectangle<f64, Logical>,
+
+    /// Corner that determines the position, if any.
+    snap: Option<Snap>,
 }
 
 impl Data {
@@ -106,6 +139,7 @@ impl Data {
             logical_pos: Point::default(),
             size: Size::default(),
             working_area,
+            snap: None,
         };
         rv.update(tile);
         rv.set_logical_pos(logical_pos);
@@ -134,7 +168,30 @@ impl Data {
         pos
     }
 
+    fn set_snap(&mut self, snap: Option<Snap>) {
+        self.snap = snap;
+        self.recompute_logical_pos();
+    }
+
     fn recompute_logical_pos(&mut self) {
+        if let Some(Snap { corner, margin }) = self.snap {
+            let place = |far: bool, area: f64, size: f64| {
+                if far {
+                    f64::max(area - size - margin, 0.)
+                } else {
+                    margin
+                }
+            };
+            let area = self.working_area;
+            self.logical_pos = area.loc
+                + Point::from((
+                    place(corner.right, area.size.w, self.size.w),
+                    place(corner.bottom, area.size.h, self.size.h),
+                ));
+            self.pos = Self::logical_to_size_frac_in_working_area(area, self.logical_pos);
+            return;
+        }
+
         let mut logical_pos = Self::scale_by_working_area(self.working_area, self.pos);
 
         // Make sure the window doesn't go too much off-screen. Numbers taken from Mutter.
@@ -239,6 +296,46 @@ impl<W: LayoutElement> FloatingSpace<W> {
         self.working_area = working_area;
         self.scale = scale;
         self.options = options;
+
+        for idx in 0..self.tiles.len() {
+            self.update_snap(idx);
+        }
+    }
+
+    /// Brings the corner that holds the tile up to date with its rules and the config.
+    fn update_snap(&mut self, idx: usize) {
+        let tile = &mut self.tiles[idx];
+        let data = &mut self.data[idx];
+
+        if !snaps_to_corners(tile) {
+            tile.floating_corner = None;
+            data.set_snap(None);
+            return;
+        }
+
+        let corner = *tile
+            .floating_corner
+            .get_or_insert_with(|| Corner::nearest(data.working_area, data.center()));
+
+        // Let the window follow the pointer while it is being resized.
+        let resize = self.interactive_resize.as_ref();
+        let is_resizing = resize.is_some_and(|resize| &resize.window == tile.window().id());
+        data.set_snap((!is_resizing).then_some(Snap {
+            corner,
+            margin: self.options.layout.gaps,
+        }));
+    }
+
+    /// Puts the tile into a corner.
+    fn snap_to_corner(&mut self, idx: usize, corner: Corner, animate: bool) {
+        let prev_pos = self.data[idx].logical_pos;
+        self.tiles[idx].floating_corner = Some(corner);
+        self.update_snap(idx);
+
+        let diff = prev_pos - self.data[idx].logical_pos;
+        if animate && diff != Point::default() {
+            self.tiles[idx].animate_move_from(diff);
+        }
     }
 
     pub fn update_shaders(&mut self) {
@@ -460,12 +557,14 @@ impl<W: LayoutElement> FloatingSpace<W> {
         }
 
         let pos = self.stored_or_default_tile_pos(&tile).unwrap_or_else(|| {
+            tile.floating_corner.get_or_insert(Corner::DEFAULT);
             center_preferring_top_left_in_area(self.working_area, tile.tile_size())
         });
 
         let data = Data::new(self.working_area, &tile, pos);
         self.data.insert(idx, data);
         self.tiles.insert(idx, tile);
+        self.update_snap(idx);
 
         self.bring_up_descendants_of(idx);
     }
@@ -949,6 +1048,14 @@ impl<W: LayoutElement> FloatingSpace<W> {
     }
 
     fn move_to(&mut self, idx: usize, new_pos: Point<f64, Logical>, animate: bool) {
+        if snaps_to_corners(&self.tiles[idx]) {
+            let center = new_pos + self.data[idx].size.downscale(2.);
+            let corner = Corner::nearest(self.working_area, center);
+            self.interactive_resize_end(None);
+            self.snap_to_corner(idx, corner, animate);
+            return;
+        }
+
         if animate {
             self.move_and_animate(idx, new_pos);
         } else {
@@ -963,6 +1070,18 @@ impl<W: LayoutElement> FloatingSpace<W> {
             return;
         };
         let idx = self.idx_of(active_id).unwrap();
+
+        if let Some(mut corner) = self.tiles[idx].floating_corner {
+            if amount.x != 0. {
+                corner.right = amount.x > 0.;
+            }
+            if amount.y != 0. {
+                corner.bottom = amount.y > 0.;
+            }
+            self.interactive_resize_end(None);
+            self.snap_to_corner(idx, corner, true);
+            return;
+        }
 
         let new_pos = self.data[idx].logical_pos + amount;
         self.move_to(idx, new_pos, true)
@@ -1040,6 +1159,11 @@ impl<W: LayoutElement> FloatingSpace<W> {
         };
         let idx = self.idx_of(&id).unwrap();
 
+        // The center isn't any nearer to another corner.
+        if snaps_to_corners(&self.tiles[idx]) {
+            return;
+        }
+
         let new_pos = center_preferring_top_left_in_area(self.working_area, self.data[idx].size);
         self.move_to(idx, new_pos, true);
     }
@@ -1069,6 +1193,7 @@ impl<W: LayoutElement> FloatingSpace<W> {
         }
 
         let prev_size = data.size;
+        let prev_pos = data.logical_pos;
 
         tile.update_window();
         data.update(tile);
@@ -1083,6 +1208,18 @@ impl<W: LayoutElement> FloatingSpace<W> {
                 offset.y += prev_size.h - data.size.h;
             }
             data.set_logical_pos(data.logical_pos + offset);
+        }
+
+        self.update_snap(tile_idx);
+
+        // Animate along with the size, so that the window stays in its corner meanwhile.
+        let tile = &mut self.tiles[tile_idx];
+        let data = &self.data[tile_idx];
+        let diff = prev_pos - data.logical_pos;
+        if data.snap.is_some() && tile.resize_animation().is_some() && diff != Point::default() {
+            let config = self.options.animations.window_resize.anim;
+            tile.animate_move_x_from_with_config(diff.x, config);
+            tile.animate_move_y_from_with_config(diff.y, config);
         }
 
         true
@@ -1144,7 +1281,9 @@ impl<W: LayoutElement> FloatingSpace<W> {
             original_window_size,
             data: InteractiveResizeData { edges },
         };
+        let idx = self.idx_of(&resize.window).unwrap();
         self.interactive_resize = Some(resize);
+        self.update_snap(idx);
 
         true
     }
@@ -1237,7 +1376,11 @@ impl<W: LayoutElement> FloatingSpace<W> {
             }
         }
 
+        let idx = self.idx_of(&resize.window).unwrap();
         self.interactive_resize = None;
+        if let Some(corner) = self.tiles[idx].floating_corner {
+            self.snap_to_corner(idx, corner, true);
+        }
     }
 
     pub fn refresh(&mut self, is_active: bool, is_focused: bool) {
@@ -1359,8 +1502,10 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let size = self.tiles[idx].tile_size();
         let area = self.working_area.size;
 
-        let right = pos.x + size.w / 2. > area.w / 2.;
-        let bottom = pos.y + size.h / 2. > area.h / 2.;
+        let Corner { right, bottom } = Corner::nearest(
+            Rectangle::from_size(area),
+            pos + size.to_point().downscale(2.),
+        );
         let x = if right {
             area.w - size.w - pos.x
         } else {
@@ -1472,6 +1617,16 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
             data.verify_invariants();
 
+            let is_resizing = (self.interactive_resize.as_ref())
+                .is_some_and(|resize| &resize.window == tile.window().id());
+            let snaps = snaps_to_corners(tile);
+            assert_eq!(tile.floating_corner.is_some(), snaps);
+            assert_eq!(data.snap.is_some(), snaps && !is_resizing);
+            if let Some(snap) = data.snap {
+                assert_eq!(Some(snap.corner), tile.floating_corner);
+                assert_eq!(snap.margin, self.options.layout.gaps);
+            }
+
             let mut data2 = *data;
             data2.update(tile);
             data2.update_config(self.working_area);
@@ -1514,6 +1669,11 @@ fn render_layer<W: LayoutElement>(tile: &Tile<W>) -> RenderLayer {
 /// Whether the tile stays on screen across workspace switches.
 pub fn is_sticky<W: LayoutElement>(tile: &Tile<W>) -> bool {
     tile.window().rules().sticky == Some(true)
+}
+
+/// Whether the tile always sits in a corner of the working area.
+pub fn snaps_to_corners<W: LayoutElement>(tile: &Tile<W>) -> bool {
+    tile.window().rules().snap_to_corners == Some(true)
 }
 
 fn compute_toplevel_bounds(

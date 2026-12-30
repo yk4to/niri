@@ -36,6 +36,7 @@ use std::mem;
 use std::rc::Rc;
 use std::time::Duration;
 
+use floating::{snaps_to_corners, Corner};
 use monitor::{InsertHint, InsertPosition, InsertWorkspace, MonitorAddWindowTarget};
 use niri_config::utils::MergeWith as _;
 use niri_config::{
@@ -103,6 +104,9 @@ const INTERACTIVE_MOVE_ALPHA: f64 = 0.75;
 
 /// Amount of touchpad movement to toggle the overview.
 const OVERVIEW_GESTURE_MOVEMENT: f64 = 300.;
+
+/// How long a flicked window would drift at its velocity, to choose the corner to snap to.
+const FLICK_DRIFT_SECS: f64 = 0.5;
 
 const OVERVIEW_GESTURE_RUBBER_BAND: RubberBand = RubberBand {
     stiffness: 0.5,
@@ -4295,6 +4299,15 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn interactive_move_end(&mut self, window: &W::Id) {
+        self.interactive_move_end_with_velocity(window, Point::default());
+    }
+
+    /// Ends the move with the pointer going at `velocity`, in logical pixels per second.
+    pub fn interactive_move_end_with_velocity(
+        &mut self,
+        window: &W::Id,
+        velocity: Point<f64, Logical>,
+    ) {
         let Some(move_) = &self.interactive_move else {
             return;
         };
@@ -4466,10 +4479,16 @@ impl<W: LayoutElement> Layout<W> {
                         match insert_ws {
                             InsertWorkspace::Existing(_) => {
                                 if let Some(offset) = offset {
+                                    let ws = &mon.workspaces[ws_idx];
                                     let pos = (tile_render_loc - offset).downscale(zoom);
-                                    let pos =
-                                        mon.workspaces[ws_idx].floating_logical_to_size_frac(pos);
-                                    tile.floating_pos = Some(pos);
+                                    tile.floating_pos = Some(ws.floating_logical_to_size_frac(pos));
+
+                                    // Go where the window would drift to if let go.
+                                    let center = pos
+                                        + tile.tile_size().to_point().downscale(2.)
+                                        + velocity.downscale(zoom).upscale(FLICK_DRIFT_SECS);
+                                    tile.floating_corner = snaps_to_corners(&tile)
+                                        .then(|| Corner::nearest(ws.working_area(), center));
                                 } else {
                                     error!(
                                         "offset unset for inserting a floating tile \
@@ -4517,7 +4536,12 @@ impl<W: LayoutElement> Layout<W> {
                     .unwrap();
                 let new_tile_render_loc = ws_geo.loc + tile_offset.upscale(zoom);
 
-                tile.animate_move_from((tile_render_loc - new_tile_render_loc).downscale(zoom));
+                let from = (tile_render_loc - new_tile_render_loc).downscale(zoom);
+                if tile.floating_corner.is_some() {
+                    tile.animate_move_from_with_velocity(from, velocity.downscale(zoom));
+                } else {
+                    tile.animate_move_from(from);
+                }
 
                 // Interactive move into floating barely animates (it doesn't really move after
                 // being dropped), so setting it as moving between workspaces would just cause it to

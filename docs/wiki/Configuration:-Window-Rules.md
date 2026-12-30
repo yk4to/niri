@@ -59,6 +59,7 @@ window-rule {
     default-column-display "tabbed"
     default-floating-position x=100 y=200 relative-to="bottom-left"
     remember-floating-position true
+    snap-to-corners true
     sticky true
     scroll-factor 0.75
     pinch-sensitivity 1.25
@@ -849,6 +850,32 @@ window-rule {
     open-floating true
     default-floating-position x=32 y=32 relative-to="bottom-right"
     remember-floating-position true
+}
+```
+
+#### `snap-to-corners`
+
+Hold a floating window in one of the four corners of the working area, like picture-in-picture on macOS.
+
+When you let go of the window after dragging it, it moves to the nearest corner.
+Flick it, and it flies to the corner it was heading for.
+It is kept at a distance of [`gaps`](./Configuration:-Layout.md#gaps) from the edges.
+
+The window stays in its corner when its size or the working area changes.
+While you resize it with the mouse, it follows the pointer, then returns to its corner.
+The `move-column-left`, `move-window-up` and similar binds move it between the corners.
+
+It opens in the corner nearest to [`default-floating-position`](#default-floating-position), or in the bottom right one if that is unset.
+With [`remember-floating-position`](#remember-floating-position), the next window opens in the corner of the last one.
+
+This only affects floating windows; a tiled window ignores it.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-floating true
+    snap-to-corners true
 }
 ```
 

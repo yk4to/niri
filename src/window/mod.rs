@@ -56,6 +56,9 @@ pub struct ResolvedWindowRules {
     /// closed, while floating.
     pub remember_floating_position: Option<bool>,
 
+    /// Whether this floating window always sits in a corner of the working area.
+    pub snap_to_corners: Option<bool>,
+
     /// Whether this floating window stays on screen across workspace switches.
     pub sticky: Option<bool>,
 
@@ -262,6 +265,9 @@ impl ResolvedWindowRules {
                     resolved.remember_floating_position = Some(x);
                 }
 
+                if let Some(x) = rule.snap_to_corners {
+                    resolved.snap_to_corners = Some(x);
+                }
                 if let Some(x) = rule.sticky {
                     resolved.sticky = Some(x);
                 }

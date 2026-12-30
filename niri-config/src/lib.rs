@@ -2436,6 +2436,7 @@ mod tests {
                         },
                     ),
                     remember_floating_position: None,
+                    snap_to_corners: None,
                     sticky: None,
                     scroll_factor: None,
                     pinch_sensitivity: Some(
