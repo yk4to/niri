@@ -1216,16 +1216,8 @@ impl<W: LayoutElement> Layout<W> {
                                 }
                             }
 
-                            // Special case handling when empty_workspace_above_first is set and all
-                            // workspaces are empty.
-                            if mon.options.layout.empty_workspace_above_first
-                                && mon.workspaces.len() == 2
-                                && mon.workspace_switch.is_none()
-                            {
-                                assert!(!mon.workspaces[0].has_windows_or_name());
-                                assert!(!mon.workspaces[1].has_windows_or_name());
-                                mon.workspaces.remove(1);
-                                mon.active_workspace_idx = 0;
+                            if mon.workspace_switch.is_none() {
+                                mon.merge_two_empty_workspaces();
                             }
                             return Some(removed);
                         }
@@ -2244,7 +2236,7 @@ impl<W: LayoutElement> Layout<W> {
         below: bool,
         focus: bool,
     ) {
-        let Some((output, idx)) = self.add_workspace_for_move(reference, below) else {
+        let Some((output, idx)) = self.add_workspace_for_move(reference, below, focus) else {
             return;
         };
 
@@ -2274,7 +2266,7 @@ impl<W: LayoutElement> Layout<W> {
         below: bool,
         focus: bool,
     ) {
-        let Some((output, idx)) = self.add_workspace_for_move(reference, below) else {
+        let Some((output, idx)) = self.add_workspace_for_move(reference, below, focus) else {
             return;
         };
 
@@ -2295,6 +2287,7 @@ impl<W: LayoutElement> Layout<W> {
         &mut self,
         reference: Option<(Option<Output>, usize)>,
         below: bool,
+        focus: bool,
     ) -> Option<(Option<Output>, usize)> {
         if let Some(InteractiveMoveState::Moving(_)) = &self.interactive_move {
             return None;
@@ -2310,7 +2303,7 @@ impl<W: LayoutElement> Layout<W> {
         };
 
         // Check this before adding a workspace so that we don't leave a stray empty one.
-        monitors[*active_monitor_idx].active_window()?;
+        let window = monitors[*active_monitor_idx].active_window()?.id().clone();
 
         let (mon_idx, ref_idx) = match reference {
             Some((Some(output), ref_idx)) => {
@@ -2325,6 +2318,17 @@ impl<W: LayoutElement> Layout<W> {
         };
 
         let mon = &mut monitors[mon_idx];
+
+        // On the same output, a sticky window would stay and leave the new workspace empty.
+        if !focus
+            && mon
+                .workspaces
+                .iter()
+                .any(|ws| ws.has_sticky_window(&window))
+        {
+            return None;
+        }
+
         let ref_idx = ref_idx.min(mon.workspaces.len() - 1);
         let idx = if below { ref_idx + 1 } else { ref_idx };
         let new_idx = mon.add_or_reuse_empty_workspace_at(idx);
@@ -3357,6 +3361,7 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         workspace.toggle_window_floating(window);
+        self.ensure_empty_workspaces();
     }
 
     pub fn set_window_floating(&mut self, window: Option<&W::Id>, floating: bool) {
@@ -3383,6 +3388,16 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         workspace.set_window_floating(window, floating);
+        self.ensure_empty_workspaces();
+    }
+
+    /// Restores the empty workspaces after a sticky window on one became a regular one.
+    fn ensure_empty_workspaces(&mut self) {
+        if let MonitorSet::Normal { monitors, .. } = &mut self.monitor_set {
+            for mon in monitors {
+                mon.ensure_empty_workspaces();
+            }
+        }
     }
 
     pub fn focus_floating(&mut self) {
@@ -3689,9 +3704,10 @@ impl<W: LayoutElement> Layout<W> {
         for ws in self.workspaces_mut() {
             if ws.has_window(id) {
                 ws.set_fullscreen(id, is_fullscreen);
-                return;
+                break;
             }
         }
+        self.ensure_empty_workspaces();
     }
 
     pub fn toggle_fullscreen(&mut self, id: &W::Id) {
@@ -3704,9 +3720,10 @@ impl<W: LayoutElement> Layout<W> {
         for ws in self.workspaces_mut() {
             if ws.has_window(id) {
                 ws.toggle_fullscreen(id);
-                return;
+                break;
             }
         }
+        self.ensure_empty_workspaces();
     }
 
     pub fn set_windowed_fullscreen(&mut self, id: &W::Id, fullscreen: bool) {
@@ -3764,9 +3781,10 @@ impl<W: LayoutElement> Layout<W> {
         for ws in self.workspaces_mut() {
             if ws.has_window(id) {
                 ws.set_maximized(id, maximize);
-                return;
+                break;
             }
         }
+        self.ensure_empty_workspaces();
     }
 
     pub fn toggle_maximized(&mut self, id: &W::Id) {
@@ -3779,9 +3797,10 @@ impl<W: LayoutElement> Layout<W> {
         for ws in self.workspaces_mut() {
             if ws.has_window(id) {
                 ws.toggle_maximized(id);
-                return;
+                break;
             }
         }
+        self.ensure_empty_workspaces();
     }
 
     pub fn workspace_switch_gesture_begin(&mut self, output: &Output, is_touchpad: bool) {

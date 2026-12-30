@@ -454,6 +454,18 @@ impl<W: LayoutElement> Monitor<W> {
         self.add_workspace_at(self.workspaces.len());
     }
 
+    /// Adds empty workspaces at the ends if they are missing.
+    pub fn ensure_empty_workspaces(&mut self) {
+        if self.workspaces.last().unwrap().has_non_sticky_windows() {
+            self.add_workspace_bottom();
+        }
+        if self.options.layout.empty_workspace_above_first
+            && self.workspaces.first().unwrap().has_non_sticky_windows()
+        {
+            self.add_workspace_top();
+        }
+    }
+
     /// Moves sticky windows on other workspaces to the active one, keeping their positions.
     ///
     /// Returns whether any window moved.
@@ -492,7 +504,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         let prev_active_idx = self.active_workspace_idx;
         self.active_workspace_idx = idx;
-        self.gather_sticky_windows();
+        let gathered = self.gather_sticky_windows();
 
         let config = config.unwrap_or(self.options.animations.workspace_switch.0);
 
@@ -513,6 +525,9 @@ impl<W: LayoutElement> Monitor<W> {
             _ => {
                 // Don't animate if nothing changed.
                 if prev_active_idx == idx {
+                    if gathered && self.workspace_switch.is_none() {
+                        self.clean_up_workspaces();
+                    }
                     return;
                 }
 
@@ -703,14 +718,22 @@ impl<W: LayoutElement> Monitor<W> {
             }
         }
 
-        // Special case handling when empty_workspace_above_first is set and all workspaces
-        // are empty.
-        if self.options.layout.empty_workspace_above_first && self.workspaces.len() == 2 {
-            assert!(!self.workspaces[0].has_windows_or_name());
-            assert!(!self.workspaces[1].has_windows_or_name());
-            self.workspaces.remove(1);
-            self.active_workspace_idx = 0;
+        self.merge_two_empty_workspaces();
+    }
+
+    /// Leaves a single workspace when `empty_workspace_above_first` is set and both are empty.
+    pub fn merge_two_empty_workspaces(&mut self) {
+        if !self.options.layout.empty_workspace_above_first || self.workspaces.len() != 2 {
+            return;
         }
+
+        for ws in &self.workspaces {
+            assert!(!ws.has_non_sticky_windows() && ws.name.is_none());
+        }
+        // Sticky windows may be left on either one.
+        self.gather_sticky_windows();
+        self.workspaces.remove(1 - self.active_workspace_idx);
+        self.active_workspace_idx = 0;
     }
 
     pub fn unname_workspace(&mut self, id: WorkspaceId) -> bool {
