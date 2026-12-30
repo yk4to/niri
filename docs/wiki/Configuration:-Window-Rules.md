@@ -65,6 +65,7 @@ window-rule {
     on-xdg-activate "focus"
     grab-mouse-when-focused false
     scale-factor 0.9
+    focus-on-click false
 
     focus-ring {
         // off
@@ -900,6 +901,23 @@ window-rule {
     match app-id="firefox$"
 
     pinch-sensitivity 1.25
+}
+```
+
+#### `focus-on-click`
+
+Set this to `false` to keep keyboard focus where it is when you click the window, like a picture-in-picture video you only pause or move.
+
+The click itself still reaches the window, but the window is not focused or raised.
+The same goes for tapping it, touching it with a tablet pen, starting to move or resize it with the mouse, and hovering it with [`focus-follows-mouse`](./Configuration:-Input.md#focus-follows-mouse).
+You can still focus it with the keyboard.
+
+```kdl
+window-rule {
+    match app-id="firefox$" title="^Picture-in-Picture$"
+
+    open-focused false
+    focus-on-click false
 }
 ```
 
