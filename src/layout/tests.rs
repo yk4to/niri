@@ -5056,3 +5056,72 @@ fn sticky_window_stays_under_pointer_during_switch() {
     let (win, _) = mon.window_under(pos).unwrap();
     assert_eq!(win.0.id, 2);
 }
+
+#[test]
+fn sticky_window_becoming_tiled_keeps_an_empty_workspace_below() {
+    // The checks verify that the last workspace is empty.
+    for op in [
+        Op::ToggleWindowFloating { id: None },
+        Op::MaximizeWindowToEdges { id: None },
+        Op::FullscreenWindow(1),
+    ] {
+        check_ops([
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: sticky_window_params(1),
+            },
+            Op::FocusWorkspaceDown,
+            Op::CompleteAnimations,
+            op,
+        ]);
+    }
+}
+
+#[test]
+fn sticky_window_does_not_leave_empty_workspaces() {
+    let sticky = Op::AddWindow {
+        params: sticky_window_params(1),
+    };
+
+    // Moving it to a new workspace without following it.
+    check_ops([
+        Op::AddOutput(1),
+        Op::AddNamedWorkspace {
+            ws_name: 1,
+            output_names: vec![],
+            layout_config: None,
+        },
+        sticky.clone(),
+        Op::MoveColumnToNewWorkspace {
+            ws_name: Some(1),
+            ws_idx: None,
+            below: false,
+            focus: false,
+        },
+    ]);
+
+    // Picking it up from a workspace that isn't active.
+    check_ops([
+        sticky.clone(),
+        Op::AddNamedWorkspace {
+            ws_name: 1,
+            output_names: vec![],
+            layout_config: None,
+        },
+        Op::AddOutput(1),
+        Op::FocusWorkspaceUp,
+    ]);
+
+    // Cleaning up around it with an empty workspace above the first.
+    let mut options = Options::default();
+    options.layout.empty_workspace_above_first = true;
+    check_ops_with_options(
+        options,
+        [
+            Op::AddOutput(1),
+            sticky,
+            Op::FocusWorkspaceDown,
+            Op::CompleteAnimations,
+        ],
+    );
+}
