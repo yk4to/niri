@@ -38,14 +38,14 @@ tracy-client = { version = "0.18.5", default-features = false }
 # version = "0.4.1"
 # The rev used by niri 26.12, plus HDR signalling and the color-management protocol.
 git = "https://github.com/yk4to/smithay.git"
-rev = "ffee76d1a5c7d581eee0dc019f0361f3af46378b"
+rev = "9de6533c67c2f3a94face639959368e899c344d4"
 default-features = false
 
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 # The rev used by niri 26.12, plus HDR signalling and the color-management protocol.
 git = "https://github.com/yk4to/smithay.git"
-rev = "ffee76d1a5c7d581eee0dc019f0361f3af46378b"
+rev = "9de6533c67c2f3a94face639959368e899c344d4"
 # path = "../smithay/smithay-drm-extras"
 
 [package]

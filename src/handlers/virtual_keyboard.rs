@@ -14,7 +14,7 @@
 //!   `DeviceRemoved`).
 
 use smithay::backend::input::{Event, InputEvent, KeyboardKeyEvent};
-use smithay::input::keyboard::KeymapFile;
+use smithay::input::keyboard::{KeymapFile, XkbContext};
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::input_method::InputMethodSeat;
 use smithay::wayland::virtual_keyboard::{
@@ -58,9 +58,15 @@ impl VirtualKeyboardHandler for State {
                 self.activate_virtual_keyboard_keymap(&device);
 
                 let keyboard = self.niri.seat.get_keyboard().unwrap();
-                keyboard.with_xkb_state(self, |mut context| {
+                let set_mask = |mut context: XkbContext| {
                     context.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group);
-                });
+                };
+                if self.is_input_method_virtual_keyboard(&device) {
+                    // Do not forward echoed modifier events from a grab back to the grab.
+                    keyboard.with_xkb_state_bypassing_grab(self, set_mask);
+                } else {
+                    keyboard.with_xkb_state(self, set_mask);
+                }
             }
             InputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { .. }) => {
                 // The new keymap will be activated by the next key or modifiers event.

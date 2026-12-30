@@ -16,6 +16,7 @@ mod popup_scale;
 mod remove_output;
 mod subsurfaces;
 mod transactions;
+mod virtual_keyboard;
 mod virtual_output;
 mod virtual_pointer;
 mod window_opening;

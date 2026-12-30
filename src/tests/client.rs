@@ -2,6 +2,8 @@ use std::cmp::min;
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -39,6 +41,11 @@ use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_lay
 };
 use smithay::reexports::wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use smithay::reexports::wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
+use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_keyboard_grab_v2::{self, ZwpInputMethodKeyboardGrabV2};
+use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
+use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2;
+use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
+use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
 use wayland_backend::client::Backend;
 use wayland_client::globals::Global;
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
@@ -82,6 +89,10 @@ pub struct State {
     pub layer_shell: Option<ZwlrLayerShellV1>,
     pub virtual_pointer_manager: Option<ZwlrVirtualPointerManagerV1>,
     pub virtual_pointer: Option<ZwlrVirtualPointerV1>,
+    pub virtual_keyboard_manager: Option<ZwpVirtualKeyboardManagerV1>,
+    pub input_method_manager: Option<ZwpInputMethodManagerV2>,
+    /// Events received through an input method's keyboard grab.
+    pub grab_events: Vec<KeyboardEvent>,
     pub spbm: Option<WpSinglePixelBufferManagerV1>,
     pub viewporter: Option<WpViewporter>,
     pub ksim: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
@@ -333,6 +344,9 @@ impl Client {
             layer_shell: None,
             virtual_pointer_manager: None,
             virtual_pointer: None,
+            virtual_keyboard_manager: None,
+            input_method_manager: None,
+            grab_events: Vec::new(),
             spbm: None,
             viewporter: None,
             ksim: None,
@@ -778,6 +792,30 @@ impl State {
         self.virtual_pointer = Some(pointer.clone());
         pointer
     }
+
+    /// Creates a virtual keyboard that uses the seat's keymap.
+    pub fn create_virtual_keyboard(&mut self) -> ZwpVirtualKeyboardV1 {
+        let manager = self.virtual_keyboard_manager.as_ref().unwrap();
+        let seat = self.seats.keys().next().unwrap();
+        let keyboard = manager.create_virtual_keyboard(seat, &self.qh, ());
+        let fd = File::open("/dev/null").unwrap();
+        keyboard.keymap(wl_keyboard::KeymapFormat::NoKeymap as u32, fd.as_fd(), 0);
+        keyboard
+    }
+
+    /// Becomes the input method and grabs the keyboard.
+    pub fn grab_keyboard(&mut self) -> ZwpInputMethodKeyboardGrabV2 {
+        let manager = self.input_method_manager.as_ref().unwrap();
+        let seat = self.seats.keys().next().unwrap();
+        let input_method = manager.get_input_method(seat, &self.qh, ());
+        input_method.grab_keyboard(&self.qh, ())
+    }
+
+    pub fn format_recent_grab_events(&mut self) -> String {
+        let events = std::mem::take(&mut self.grab_events);
+        let events: Vec<_> = events.iter().map(|event| event.to_string()).collect();
+        events.join("\n")
+    }
 }
 
 impl Window {
@@ -997,6 +1035,12 @@ impl Dispatch<WlRegistry, ()> for State {
                 } else if interface == ZwlrVirtualPointerManagerV1::interface().name {
                     let version = min(version, ZwlrVirtualPointerManagerV1::interface().version);
                     state.virtual_pointer_manager = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ZwpVirtualKeyboardManagerV1::interface().name {
+                    let version = min(version, ZwpVirtualKeyboardManagerV1::interface().version);
+                    state.virtual_keyboard_manager = Some(registry.bind(name, version, qh, ()));
+                } else if interface == ZwpInputMethodManagerV2::interface().name {
+                    let version = min(version, ZwpInputMethodManagerV2::interface().version);
+                    state.input_method_manager = Some(registry.bind(name, version, qh, ()));
                 } else if interface == WpSinglePixelBufferManagerV1::interface().name {
                     let version = min(version, WpSinglePixelBufferManagerV1::interface().version);
                     state.spbm = Some(registry.bind(name, version, qh, ()));
@@ -1659,3 +1703,43 @@ impl Dispatch<WpColorManagementSurfaceV1, ()> for State {
         // No events.
     }
 }
+
+impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        _grab: &ZwpInputMethodKeyboardGrabV2,
+        event: <ZwpInputMethodKeyboardGrabV2 as wayland_client::Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_input_method_keyboard_grab_v2::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => state.grab_events.push(KeyboardEvent::Key {
+                key,
+                state: key_state.into_result().unwrap(),
+            }),
+            zwp_input_method_keyboard_grab_v2::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => state.grab_events.push(KeyboardEvent::Modifiers {
+                depressed: mods_depressed,
+                latched: mods_latched,
+                locked: mods_locked,
+                group,
+            }),
+            _ => (),
+        }
+    }
+}
+
+wayland_client::delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
+wayland_client::delegate_noop!(State: ZwpVirtualKeyboardV1);
+wayland_client::delegate_noop!(State: ZwpInputMethodManagerV2);
+wayland_client::delegate_noop!(State: ignore ZwpInputMethodV2);
