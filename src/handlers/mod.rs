@@ -22,7 +22,7 @@ use smithay::input::pointer::{
     self, CursorIcon, CursorImageStatus, Focus, PointerGrab, PointerHandle,
 };
 use smithay::input::tablet::TabletSeatHandler;
-use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
+use smithay::input::{keyboard, touch, Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
@@ -76,8 +76,9 @@ use smithay::wayland::xdg_activation::{
 
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
-use crate::input::ui_scale::surface_origin;
 use crate::input::has_bind_shadowing_xx_hotkey;
+use crate::input::touch_down_grab::UiScaleTouchDownGrab;
+use crate::input::ui_scale::surface_origin;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
 use crate::niri::{ClientState, DndIcon, LockState, NewClient, State};
@@ -134,6 +135,17 @@ impl SeatHandler for State {
             .as_ref()
             .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
         ClickGrab::new(start_data, ui_scale)
+    }
+
+    fn touch_down_grab(
+        &mut self,
+        start_data: touch::GrabStartData<Self>,
+    ) -> impl touch::TouchGrab<Self> {
+        let ui_scale = start_data
+            .focus
+            .as_ref()
+            .map_or(1., |(surface, _)| self.niri.ui_scale_for_surface(surface));
+        UiScaleTouchDownGrab::new(start_data, ui_scale)
     }
 }
 
@@ -320,9 +332,7 @@ impl PointerWarpHandler for State {
                         return false;
                     };
 
-                    let local = (target - focused_origin)
-                        .downscale(ui_scale)
-                        .to_i32_round();
+                    let local = (target - focused_origin).downscale(ui_scale).to_i32_round();
                     confine.region().is_none_or(|region| region.contains(local))
                 }
             }
