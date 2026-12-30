@@ -568,11 +568,13 @@ struct OverviewGesture {
 }
 
 /// Layer of windows to render.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RenderLayer {
     Normal,
     /// Windows currently moving between workspaces.
     MovingBetweenWorkspaces,
+    /// Sticky windows, which don't move with their workspace.
+    Sticky,
 }
 
 impl SizingMode {
@@ -5076,6 +5078,12 @@ impl<W: LayoutElement> Layout<W> {
                         mon.dnd_scroll_gesture_begin();
                     } else if !self.overview_open {
                         mon.dnd_scroll_gesture_end();
+                    }
+
+                    // Catch sticky windows that opened on another workspace or became sticky
+                    // through a window rule change.
+                    if mon.gather_sticky_windows() && mon.workspace_switch.is_none() {
+                        mon.clean_up_workspaces();
                     }
 
                     for (ws_idx, ws) in mon.workspaces.iter_mut().enumerate() {

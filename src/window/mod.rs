@@ -56,6 +56,9 @@ pub struct ResolvedWindowRules {
     /// closed, while floating.
     pub remember_floating_position: Option<bool>,
 
+    /// Whether this floating window stays on screen across workspace switches.
+    pub sticky: Option<bool>,
+
     /// Output to open this window on.
     pub open_on_output: Vec<String>,
 
@@ -252,6 +255,10 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.remember_floating_position {
                     resolved.remember_floating_position = Some(x);
+                }
+
+                if let Some(x) = rule.sticky {
+                    resolved.sticky = Some(x);
                 }
 
                 if !rule.open_on_output.is_empty() {

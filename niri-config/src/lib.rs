@@ -2406,6 +2406,7 @@ mod tests {
                         },
                     ),
                     remember_floating_position: None,
+                    sticky: None,
                     scroll_factor: None,
                     pinch_sensitivity: Some(
                         FloatOrInt(
