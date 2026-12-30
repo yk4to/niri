@@ -304,6 +304,11 @@ pub fn run_spawnserver() -> anyhow::Result<()> {
 fn prepare_spawnserver() -> Option<async_process::Child> {
     let _span = tracy_client::span!();
 
+    // A test binary takes the arguments as test names, so it would run itself over and over.
+    if cfg!(test) {
+        return None;
+    }
+
     let mut spawnserver = if std::fs::exists("/proc/self/exe").map_err(|_| ()) == Ok(true) {
         std::process::Command::new("/proc/self/exe")
     } else {
